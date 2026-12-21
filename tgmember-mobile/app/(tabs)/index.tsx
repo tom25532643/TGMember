@@ -46,6 +46,13 @@ const LIST_TTL = 60_000;
 type ListState = "loading" | "ready" | "error";
 
 
+function groupDescription(group: any) {
+  const status = group.my_status?.["@type"] ?? group.my_status;
+  const role = status === "chatMemberStatusCreator" || status === "creator" ? "擁有者"
+    : status === "chatMemberStatusAdministrator" || status === "admin" ? "管理員" : "";
+  return [group.is_channel ? "頻道" : "群組", role, `ID ${group.chat_id ?? group.id}`].filter(Boolean).join(" · ");
+}
+
 export default function IndexScreen() {
   const [screen, setScreen] = useState<Screen>("checking");
   const [loginKey, setLoginKey] = useState("");
@@ -66,6 +73,8 @@ export default function IndexScreen() {
   const [selectedManagedGroup, setSelectedManagedGroup] = useState<any>(null);
   const [managedMembers, setManagedMembers] = useState<any[]>([]);
   const [expirationRecords, setExpirationRecords] = useState<Record<string, any>>({});
+  const [groupSearch, setGroupSearch] = useState("");
+  const [memberFailed, setMemberFailed] = useState(false);
   const [memberSearch, setMemberSearch] = useState("");
   const [memberStatusFilter, setMemberStatusFilter] = useState("all");
   const [memberLogs, setMemberLogs] = useState<string[]>([]);
@@ -385,10 +394,24 @@ export default function IndexScreen() {
     }, "settings");
   }
 
+  function showGroupPicker() {
+    memberRequestSeq.current += 1;
+    selectedManagedGroupIdRef.current = null;
+    setMemberLoading(false);
+    setSelectedManagedGroup(null);
+    setManagedMembers([]);
+    setExpirationRecords({});
+    setMemberSearch("");
+    setMemberStatusFilter("all");
+    setGroupSearch("");
+  }
+
   async function handleSelectManagedGroup(group: any) {
     if (memberLoading && selectedManagedGroupIdRef.current === String(group.chat_id || group.id)) return;
     selectedManagedGroupIdRef.current = String(group.chat_id || group.id);
     setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+    setMemberSearch("");
+    setMemberStatusFilter("all");
     setSelectedManagedGroup(group);
     setManagedMembers([]);
     setExpirationRecords({});
@@ -409,6 +432,7 @@ export default function IndexScreen() {
     const isCurrent = () =>
       memberRequestSeq.current === requestId &&
       selectedManagedGroupIdRef.current === String(chatId);
+    setMemberFailed(false);
     setMemberLoading(true);
 
     try {
@@ -438,6 +462,7 @@ export default function IndexScreen() {
     } catch (error: any) {
       console.error(error);
       if (!isCurrent()) return;
+      setMemberFailed(true);
       mlog(`同步失敗：${error?.message || "未知錯誤"}`);
       Alert.alert("錯誤", error?.message || "成員同步失敗。");
     } finally {
@@ -887,101 +912,128 @@ export default function IndexScreen() {
   }
 
   if (screen === "memberManagement") {
-
-
+    const query = groupSearch.trim().toLowerCase();
+    const matches = managedGroups.filter(group =>
+      !query || [group.title, group.name, group.chat_id ?? group.id].join(" ").toLowerCase().includes(query)
+    );
+    const current = selectedManagedGroup;
     return (
-      <Page title="私密群組成員" onBack={() => setScreen("home")}>
-        <DirectoryHeader kind="memberManagement" count={managedGroups.length}
-          state={listState.memberManagement} busy={memberLoading}
-          onRefresh={() => refreshDirectory("memberManagement")} />
-        {listState.memberManagement === "ready" && managedGroups.length > 0 && (
+      <Page key={current ? "members" : "groups"} title="私密群組成員" onBack={() => setScreen("home")}>
+        {!current ? (
           <>
-
-            {managedGroups.map((group) => {
-              const id = group.chat_id || group.id;
-              const selected =
-                selectedManagedGroup &&
-                (selectedManagedGroup.chat_id || selectedManagedGroup.id) === id;
-
-              return (
-                <TouchableOpacity
-                  key={String(id)}
-                  style={[styles.item, selected && styles.selected]}
-                  onPress={() => handleSelectManagedGroup(group)}
-                >
-                  <Text style={styles.itemTitle}>
-                    {group.title || group.name || `群組 ${id}`}
-                  </Text>
-                  <Text style={styles.itemSub}>群組 ID：{String(id)}</Text>
-                  <Text style={styles.itemSub}>
-                    {group.is_channel ? "頻道" : "群組"} · {group.my_status || "admin"}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-
-            {selectedManagedGroup && (
-              <Btn
-                title={memberLoading ? "同步成員中..." : "同步成員"}
-                disabled={memberLoading}
-                onPress={() => handleLoadManagedMembers()}
-              />
+            <DirectoryHeader kind="memberManagement" count={managedGroups.length}
+              state={listState.memberManagement} busy={memberLoading}
+              onRefresh={() => refreshDirectory("memberManagement")} />
+            {listState.memberManagement === "ready" && managedGroups.length > 0 && (
+              <>
+                <TextInput
+                  style={[styles.input, styles.loginInput]}
+                  accessibilityLabel="搜尋群組或頻道"
+                  placeholder="搜尋群組、頻道名稱或 ID"
+                  placeholderTextColor="#64748b"
+                  value={groupSearch}
+                  onChangeText={setGroupSearch}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Text style={styles.muted}>選擇群組或頻道，查看並同步成員效期。</Text>
+                {!matches.length && (
+                  <Btn secondary title="找不到相符群組，清除搜尋" onPress={() => setGroupSearch("")} />
+                )}
+                <View style={styles.homeGrid}>
+                  {matches.map(group => {
+                    const id = group.chat_id ?? group.id;
+                    return (
+                      <TouchableOpacity key={String(id)} accessibilityRole="button"
+                        style={styles.groupTile} onPress={() => handleSelectManagedGroup(group)}>
+                        <View style={styles.groupIcon}>
+                          <Ionicons name={group.is_channel ? "megaphone-outline" : "people-outline"} size={20} color="#087565" />
+                        </View>
+                        <View style={styles.groupText}>
+                          <Text style={styles.groupName}>{group.title || group.name || String(id)}</Text>
+                          <Text style={styles.groupMeta}>{groupDescription(group)}</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" color="#64748b" size={18} />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
             )}
-
-            <Label>搜尋成員</Label>
-            <TextInput
-              style={styles.input}
-              value={memberSearch}
-              onChangeText={(value) => {
-                setMemberSearch(value);
-                setMemberVisibleLimit(MEMBER_PAGE_SIZE);
-              }}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="姓名、使用者名稱或 ID"
-            />
-
-            <Text style={styles.section}>狀態篩選</Text>
-            <View style={styles.filterRow}>
-              {["all", "unset", "active", "expired", "forever"].map((status) => (
-                <TouchableOpacity
-                  key={status}
-                  style={[
-                    styles.filterChip,
-                    memberStatusFilter === status && styles.filterChipActive,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: memberStatusFilter === status }}
-                  onPress={() => {
-                    setMemberStatusFilter(status);
+          </>
+        ) : (
+          <>
+            <View style={styles.groupSummary}>
+              <View style={styles.groupText}>
+                <Text style={styles.groupName}>{current.title || current.name || current.chat_id || current.id}</Text>
+                <Text style={styles.groupMeta}>{groupDescription(current)}</Text>
+              </View>
+              <Pressable accessibilityRole="button" style={styles.inline} onPress={showGroupPicker}>
+                <Ionicons name="swap-horizontal" size={18} color="#1858bd" />
+                <Text style={styles.homeCardAction}>切換群組</Text>
+              </Pressable>
+            </View>
+            <View style={styles.toolbar}>
+              <Text style={styles.itemTitle}>{memberLoading ? "同步中…" : memberFailed ? "同步失敗" : `成員 · ${managedMembers.length} 位`}</Text>
+              <Pressable accessibilityRole="button" style={styles.inline} disabled={memberLoading}
+                onPress={() => handleLoadManagedMembers()}>
+                <Ionicons name="refresh-outline" size={17} color="#1858bd" />
+                <Text style={memberLoading ? styles.muted : styles.homeCardAction}>{memberFailed ? "重試" : "同步成員"}</Text>
+              </Pressable>
+            </View>
+            {memberFailed && <Text accessibilityRole="alert" style={styles.dangerButtonText}>
+              {managedMembers.length ? "目前顯示上次同步的資料，請重試。" : "未能取得成員資料，請重試。"}
+            </Text>}
+            {managedMembers.length > 0 && (
+              <>
+                <Label>搜尋成員</Label>
+                <TextInput
+                  style={styles.input}
+                  value={memberSearch}
+                  onChangeText={(value) => {
+                    setMemberSearch(value);
                     setMemberVisibleLimit(MEMBER_PAGE_SIZE);
                   }}
-                >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      memberStatusFilter === status && styles.filterChipTextActive,
-                    ]}
-                  >
-                    {statusLabel(status)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="姓名、使用者名稱或 ID"
+                />
 
-            {memberLoading && (
-              <View style={styles.loadingRow}>
-                <ActivityIndicator color="#1677ff" />
-                <Text style={styles.info}>正在同步群組成員及效期...</Text>
-              </View>
+                <Text style={styles.section}>狀態篩選</Text>
+                <View style={styles.filterRow}>
+                  {["all", "unset", "active", "expired", "forever"].map((status) => (
+                    <TouchableOpacity
+                      key={status}
+                      style={[
+                        styles.filterChip,
+                        memberStatusFilter === status && styles.filterChipActive,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: memberStatusFilter === status }}
+                      onPress={() => {
+                        setMemberStatusFilter(status);
+                        setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          memberStatusFilter === status && styles.filterChipTextActive,
+                        ]}
+                      >
+                        {statusLabel(status)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <Text style={styles.itemSub}>
+                  符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
+                </Text>
+              </>
             )}
-            <Text style={styles.itemSub}>
-              符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
-            </Text>
-            {!memberLoading && selectedManagedGroup && visibleMembers.length === 0 && (
-              <Text style={styles.emptyState}>目前沒有符合條件的成員。</Text>
+            {!memberLoading && !memberFailed && visibleMembers.length === 0 && (
+              <Text style={styles.emptyState}>{managedMembers.length ? "目前沒有符合條件的成員。" : "這個群組目前沒有可顯示的成員。"}</Text>
             )}
-
             {memberLoading && !managedMembers.length && <Skeleton />}
             {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
               const record = expirationRecords[String(member.user_id)];
@@ -1007,13 +1059,13 @@ export default function IndexScreen() {
                       style={styles.smallButton}
                       onPress={() => handleUpdateMemberExpiration(member.user_id, "one-month")}
                     >
-                      <Text style={styles.smallButtonText}>1M</Text>
+                      <Text style={styles.smallButtonText}>1 個月</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.smallButton}
                       onPress={() => handleUpdateMemberExpiration(member.user_id, "three-months")}
                     >
-                      <Text style={styles.smallButtonText}>3M</Text>
+                      <Text style={styles.smallButtonText}>3 個月</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.smallButton}
@@ -1040,14 +1092,12 @@ export default function IndexScreen() {
               />
             )}
 
+            <Text style={styles.section}>成員紀錄</Text>
+            {memberLogs.map((entry, index) => (
+              <Text key={index} style={styles.log}>{entry}</Text>
+            ))}
           </>
         )}
-        <Text style={styles.section}>成員紀錄</Text>
-        {memberLogs.map((entry, index) => (
-          <Text key={index} style={styles.log}>
-            {entry}
-          </Text>
-        ))}
       </Page>
     );
   }
@@ -1382,6 +1432,23 @@ const styles = StyleSheet.create({
   iconBox: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 12 },
   cardFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: "auto" },
   raised: { transform: [{ translateY: -2 }], boxShadow: "0px 8px 20px rgba(30, 58, 100, 0.10)" },
+  groupTile: {
+    flexBasis: 320, flexGrow: 1, flexShrink: 1, minWidth: 0,
+    flexDirection: "row", alignItems: "center", gap: 10,
+    padding: 14, borderRadius: 12, borderWidth: 1, borderColor: "#dbe3ef",
+    backgroundColor: "#fbfdff",
+  },
+  groupIcon: {
+    width: 36, height: 36, borderRadius: 10, backgroundColor: "#dcf7ee",
+    alignItems: "center", justifyContent: "center",
+  },
+  groupText: { flex: 1, minWidth: 0 },
+  groupName: { fontSize: 16, lineHeight: 23, color: "#172554", fontWeight: "700" },
+  groupMeta: { fontSize: 13, lineHeight: 19, color: "#475569", marginTop: 4 },
+  groupSummary: {
+    flexDirection: "row", alignItems: "center", gap: 12, padding: 12,
+    backgroundColor: "#eff6ff", borderRadius: 12, marginBottom: 8,
+  },
   homeGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
