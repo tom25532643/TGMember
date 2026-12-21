@@ -36,8 +36,8 @@ import {
 const FOREVER_DATE = "2099-12-31";
 const MEMBER_PAGE_SIZE = 50;
 const expirationActions = [
-  { action: "one-month", label: "1 個月" },
-  { action: "three-months", label: "3 個月" },
+  { action: "one-month", label: "+1 個月" },
+  { action: "three-months", label: "+3 個月" },
   { action: "forever", label: "永久" },
   { action: "clear", label: "清除" },
 ] as const;
@@ -86,6 +86,8 @@ export default function IndexScreen() {
   const [memberLogs, setMemberLogs] = useState<string[]>([]);
   const [memberLoading, setMemberLoading] = useState(false);
   const [memberVisibleLimit, setMemberVisibleLimit] = useState(MEMBER_PAGE_SIZE);
+  const updatingRef = useRef(new Set<string>());
+  const [updating, setUpdating] = useState<Set<string>>(new Set());
   const memberRequestSeq = useRef(0);
   const selectedManagedGroupIdRef = useRef<string | null>(null);
 
@@ -170,14 +172,18 @@ export default function IndexScreen() {
     return new Date(year, month - 1, day);
   }
 
-  function addMonths(months: number) {
-    const date = new Date();
-    const day = date.getDate();
-    date.setMonth(date.getMonth() + months);
-    if (date.getDate() !== day) {
-      date.setDate(0);
-    }
-    return date.toISOString().slice(0, 10);
+  function renewalDate(expiration: string | null, months: 1 | 3) {
+    const today = todayDateOnly();
+    const previous = expiration ? dateOnly(expiration) : today;
+    const base = previous > today ? previous : today;
+    const year = base.getFullYear();
+    const targetMonth = base.getMonth() + months;
+    const lastDay = new Date(year, targetMonth + 1, 0).getDate();
+    const result = new Date(year, targetMonth, Math.min(base.getDate(), lastDay));
+    // Keep the local calendar date; UTC conversion can shift it back one day.
+    const month = String(result.getMonth() + 1).padStart(2, "0");
+    const day = String(result.getDate()).padStart(2, "0");
+    return `${result.getFullYear()}-${month}-${day}`;
   }
 
   function getExpirationStatus(record: any, now: number) {
@@ -490,15 +496,23 @@ export default function IndexScreen() {
       return;
     }
 
-    const expirationDate = {
-      "one-month": addMonths(1),
-      "three-months": addMonths(3),
-      forever: FOREVER_DATE,
-      clear: null,
-    }[action];
+    const chatId = group.chat_id || group.id;
+    const key = `${chatId}:${telegramUserId}`;
+    if (memberLoading || memberFailed || updatingRef.current.has(key)) return;
+    const previous = expirationRecords[String(telegramUserId)]?.expiration_date;
+    if (previous === FOREVER_DATE && action !== "clear") return;
 
+    const expirationDate = action === "clear" ? null
+      : action === "forever" ? FOREVER_DATE
+      : renewalDate(previous, action === "one-month" ? 1 : 3);
+    if (action !== "forever" && expirationDate === FOREVER_DATE) {
+      Alert.alert("無法續期", "此日期保留給永久會員。");
+      return;
+    }
+
+    updatingRef.current.add(key);
+    setUpdating(new Set(updatingRef.current));
     try {
-      const chatId = group.chat_id || group.id;
       const record: any = await updateTelegramMemberExpiration(
         userId,
         chatId,
@@ -515,6 +529,9 @@ export default function IndexScreen() {
     } catch (error: any) {
       console.error(error);
       Alert.alert("錯誤", error?.message || "效期更新失敗。");
+    } finally {
+      updatingRef.current.delete(key);
+      setUpdating(new Set(updatingRef.current));
     }
   }
 
@@ -984,7 +1001,7 @@ export default function IndexScreen() {
             </View>
             <View style={styles.toolbar}>
               <Text style={styles.itemTitle}>{memberLoading ? "同步中…" : memberFailed ? "同步失敗" : `成員 · ${managedMembers.length} 位`}</Text>
-              <Pressable accessibilityRole="button" style={styles.inline} disabled={memberLoading}
+              <Pressable accessibilityRole="button" style={styles.inline} disabled={memberLoading || updating.size > 0}
                 onPress={() => handleLoadManagedMembers()}>
                 <Ionicons name="refresh-outline" size={17} color="#1858bd" />
                 <Text style={memberLoading ? styles.muted : styles.homeCardAction}>{memberFailed ? "重試" : "同步成員"}</Text>
@@ -1047,6 +1064,7 @@ export default function IndexScreen() {
             {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
               const record = expirationRecords[String(member.user_id)];
               const status = getExpirationStatus(record, today);
+              const saving = updating.has(`${current.chat_id || current.id}:${member.user_id}`);
               const name = member.display_name || member.username || String(member.user_id);
 
               return (
@@ -1067,16 +1085,21 @@ export default function IndexScreen() {
                     </View>
                   </View>
                   <View style={styles.quickActions}>
-                    {expirationActions.map(({ action, label }) => (
-                      <TouchableOpacity key={action}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${name}，${label}效期`}
-                        style={[styles.expiryAction, action === "clear" && styles.dangerButton]}
-                        onPress={() => handleUpdateMemberExpiration(member.user_id, action)}
-                      >
-                        <Text style={[styles.expiryLabel, action === "clear" && styles.dangerButtonText]}>{label}</Text>
-                      </TouchableOpacity>
-                    ))}
+                    {expirationActions.map(({ action, label }) => {
+                      const disabled = saving || memberLoading || memberFailed || (status === "forever" && action !== "clear");
+                      return (
+                        <TouchableOpacity key={action}
+                          accessibilityRole="button"
+                          disabled={disabled}
+                          accessibilityState={{ disabled }}
+                          accessibilityLabel={`${name}，${label}效期`}
+                          style={[styles.expiryAction, action === "clear" && styles.dangerButton, disabled && styles.disabledButton]}
+                          onPress={() => handleUpdateMemberExpiration(member.user_id, action)}
+                        >
+                          <Text style={[styles.expiryLabel, action === "clear" && styles.dangerButtonText]}>{label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
                 </View>
               );
