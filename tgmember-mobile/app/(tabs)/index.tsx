@@ -609,18 +609,32 @@ export default function IndexScreen() {
 
   if (screen === "login") {
     return (
-      <Page title="登入">
-        <Label>登入金鑰</Label>
-        <TextInput
-          style={styles.input}
-          value={loginKey}
-          onChangeText={setLoginKey}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="例如：tom123"
-        />
-        <Btn title="登入" onPress={login} />
-      </Page>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.loginLayout}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.loginCard}>
+          <Text style={styles.loginBrand}>TGMember</Text>
+          <Text accessibilityRole="header" style={styles.title}>登入</Text>
+          <Label>登入金鑰</Label>
+          <TextInput
+            accessibilityLabel="登入金鑰"
+            style={[styles.input, styles.loginInput]}
+            value={loginKey}
+            onChangeText={setLoginKey}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="請輸入登入金鑰"
+            placeholderTextColor="#64748b"
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (loginKey.trim()) void login();
+            }}
+          />
+          <Btn title="登入" disabled={!loginKey.trim()} onPress={login} />
+        </View>
+      </ScrollView>
     );
   }
 
@@ -1116,6 +1130,28 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#f5f7fb",
   },
+  loginLayout: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  loginCard: {
+    width: "100%",
+    maxWidth: 440,
+    padding: 24,
+    backgroundColor: "#fff",
+    borderWidth: 1,
+    borderColor: "#dce4ef",
+    borderRadius: 18,
+  },
+  loginBrand: {
+    color: "#1664d9",
+    fontWeight: "700",
+    fontSize: 16,
+    marginBottom: 8,
+  },
+  loginInput: { fontSize: 16 },
   pageContent: {
     width: "100%",
     maxWidth: 960,
