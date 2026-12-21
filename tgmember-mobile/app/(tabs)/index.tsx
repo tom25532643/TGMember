@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   ScrollView,
   StyleSheet,
@@ -30,6 +31,7 @@ import {
 } from "../../api/crm";
 
 const FOREVER_DATE = "2099-12-31";
+const MEMBER_PAGE_SIZE = 50;
 
 export default function IndexScreen() {
   const [screen, setScreen] = useState<Screen>("checking");
@@ -55,6 +57,9 @@ export default function IndexScreen() {
   const [memberStatusFilter, setMemberStatusFilter] = useState("all");
   const [memberLogs, setMemberLogs] = useState<string[]>([]);
   const [memberLoading, setMemberLoading] = useState(false);
+  const [memberVisibleLimit, setMemberVisibleLimit] = useState(MEMBER_PAGE_SIZE);
+  const memberRequestSeq = useRef(0);
+  const selectedManagedGroupIdRef = useRef<string | null>(null);
 
   const [folders, setFolders] = useState<any[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<any>(null);
@@ -323,6 +328,10 @@ export default function IndexScreen() {
       const data: any = await loadAdminSupergroups(userId);
       const list = Array.isArray(data) ? data : data.data || data.result || [];
 
+      memberRequestSeq.current += 1;
+      selectedManagedGroupIdRef.current = null;
+      setMemberLoading(false);
+      setMemberVisibleLimit(MEMBER_PAGE_SIZE);
       setManagedGroups(list);
       setSelectedManagedGroup(null);
       setManagedMembers([]);
@@ -332,6 +341,8 @@ export default function IndexScreen() {
   }
 
   async function handleSelectManagedGroup(group: any) {
+    selectedManagedGroupIdRef.current = String(group.chat_id || group.id);
+    setMemberVisibleLimit(MEMBER_PAGE_SIZE);
     setSelectedManagedGroup(group);
     setManagedMembers([]);
     setExpirationRecords({});
@@ -347,11 +358,16 @@ export default function IndexScreen() {
       return;
     }
 
+    const chatId = group.chat_id || group.id;
+    const requestId = ++memberRequestSeq.current;
+    const isCurrent = () =>
+      memberRequestSeq.current === requestId &&
+      selectedManagedGroupIdRef.current === String(chatId);
     setMemberLoading(true);
 
     try {
-      const chatId = group.chat_id || group.id;
       const result: any = await getAllMembers(userId, Number(chatId), 10);
+      if (!isCurrent()) return;
       const members = result.data?.members || [];
       const syncItems = members.map((member: any) => ({
         telegram_user_id: Number(member.user_id),
@@ -364,6 +380,7 @@ export default function IndexScreen() {
         syncItems,
       );
 
+      if (!isCurrent()) return;
       setManagedMembers(members);
       setExpirationRecords(
         records.reduce((next: Record<string, any>, record: any) => {
@@ -374,10 +391,11 @@ export default function IndexScreen() {
       mlog(`已同步 ${members.length} 位成員。`);
     } catch (error: any) {
       console.error(error);
+      if (!isCurrent()) return;
       mlog(`同步失敗：${error?.message || "未知錯誤"}`);
       Alert.alert("錯誤", error?.message || "成員同步失敗。");
     } finally {
-      setMemberLoading(false);
+      if (isCurrent()) setMemberLoading(false);
     }
   }
 
@@ -408,6 +426,7 @@ export default function IndexScreen() {
         expirationDate,
       );
 
+      if (selectedManagedGroupIdRef.current !== String(chatId)) return;
       setExpirationRecords((current) => ({
         ...current,
         [String(record.telegram_user_id)]: record,
@@ -611,7 +630,7 @@ export default function IndexScreen() {
         <Text style={styles.info}>
           這個使用者尚未建立 TDLib session，請重新開始登入流程。
         </Text>
-        <Btn title="返回" onPress={() => setScreen("login")} />
+        <Btn title="返回" secondary onPress={() => setScreen("login")} />
       </Page>
     );
   }
@@ -659,9 +678,12 @@ export default function IndexScreen() {
   if (screen === "home") {
     return (
       <Page title="TGMember">
-        <Text style={styles.subtitle}>Telegram 工作流程工具</Text>
-        <Text style={styles.info}>使用者 ID：{userId}</Text>
-
+        <View style={styles.homeIntro}>
+          <Text style={styles.subtitle}>Telegram 工作流程工具</Text>
+          <Text style={styles.info}>使用者 ID：{userId}</Text>
+        </View>
+        <Text style={styles.section}>工作區</Text>
+        <View style={styles.homeGrid}>
         <HomeCard
           title="盒子發送"
           description="選擇 Telegram 盒子、預覽目標聊天室並發送訊息。"
@@ -689,6 +711,7 @@ export default function IndexScreen() {
           actionText="開啟設定"
           onPress={() => setScreen("settings")}
         />
+        </View>
       </Page>
     );
   }
@@ -697,7 +720,7 @@ export default function IndexScreen() {
   if (screen === "settings") {
     return (
       <Page title="登入金鑰設定">
-        <Btn title="返回" onPress={() => setScreen("home")} />
+        <Btn title="返回" secondary onPress={() => setScreen("home")} />
         <Text style={styles.info}>Current 使用者 ID：{userId}</Text>
         <Label>登入金鑰</Label>
         <TextInput
@@ -715,7 +738,7 @@ export default function IndexScreen() {
   if (screen === "folder") {
     return (
       <Page title="盒子發送">
-        <Btn title="返回" onPress={() => setScreen("home")} />
+        <Btn title="返回" secondary onPress={() => setScreen("home")} />
         <Btn title="載入盒子" onPress={handleLoadFolders} />
 
         {folders.map((folder) => {
@@ -813,7 +836,7 @@ export default function IndexScreen() {
 
     return (
       <Page title="私密群組成員">
-        <Btn title="返回" onPress={() => setScreen("home")} />
+        <Btn title="返回" secondary onPress={() => setScreen("home")} />
         <Btn title="載入可管理群組" onPress={handleLoadManagedGroups} />
 
         {managedGroups.map((group) => {
@@ -842,6 +865,7 @@ export default function IndexScreen() {
         {selectedManagedGroup && (
           <Btn
             title={memberLoading ? "同步成員中..." : "同步成員"}
+            disabled={memberLoading}
             onPress={() => handleLoadManagedMembers()}
           />
         )}
@@ -850,7 +874,10 @@ export default function IndexScreen() {
         <TextInput
           style={styles.input}
           value={memberSearch}
-          onChangeText={setMemberSearch}
+          onChangeText={(value) => {
+            setMemberSearch(value);
+            setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+          }}
           autoCapitalize="none"
           autoCorrect={false}
           placeholder="名稱、username 或 user id"
@@ -865,7 +892,12 @@ export default function IndexScreen() {
                 styles.filterChip,
                 memberStatusFilter === status && styles.filterChipActive,
               ]}
-              onPress={() => setMemberStatusFilter(status)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: memberStatusFilter === status }}
+              onPress={() => {
+                setMemberStatusFilter(status);
+                setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+              }}
             >
               <Text
                 style={[
@@ -879,11 +911,20 @@ export default function IndexScreen() {
           ))}
         </View>
 
+        {memberLoading && (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator color="#1677ff" />
+            <Text style={styles.info}>正在同步群組成員及效期...</Text>
+          </View>
+        )}
         <Text style={styles.itemSub}>
-          成員 {visibleMembers.length} / {managedMembers.length}。加入時間：未知。
+          符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
         </Text>
+        {!memberLoading && selectedManagedGroup && visibleMembers.length === 0 && (
+          <Text style={styles.emptyState}>目前沒有符合條件的成員。</Text>
+        )}
 
-        {visibleMembers.map((member) => {
+        {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
           const record = expirationRecords[String(member.user_id)];
           const status = getExpirationStatus(record);
           const username = member.username ? `@${member.username}` : "沒有 username";
@@ -933,6 +974,14 @@ export default function IndexScreen() {
           );
         })}
 
+        {visibleMembers.length > memberVisibleLimit && (
+          <Btn
+            title={`顯示更多（剩餘 ${visibleMembers.length - memberVisibleLimit} 位）`}
+            secondary
+            onPress={() => setMemberVisibleLimit((current) => current + MEMBER_PAGE_SIZE)}
+          />
+        )}
+
         <Text style={styles.section}>成員紀錄</Text>
         {memberLogs.map((entry, index) => (
           <Text key={index} style={styles.log}>
@@ -946,7 +995,7 @@ export default function IndexScreen() {
   if (screen === "audience") {
     return (
       <Page title="名單發送">
-        <Btn title="返回" onPress={() => setScreen("home")} />
+        <Btn title="返回" secondary onPress={() => setScreen("home")} />
         <Btn title="載入群組" onPress={handleLoadGroups} />
 
         {groups.map((group) => {
@@ -1011,16 +1060,18 @@ export default function IndexScreen() {
 
 function Page({ title, children }: any) {
   return (
-    <ScrollView style={styles.container}>
-      <Text style={styles.title}>{title}</Text>
-      {children}
+    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
+      <View style={styles.pageContent}>
+        <Text style={styles.title}>{title}</Text>
+        {children}
+      </View>
     </ScrollView>
   );
 }
 
 function HomeCard({ title, description, actionText, onPress }: any) {
   return (
-    <TouchableOpacity style={styles.homeCard} onPress={onPress}>
+    <TouchableOpacity accessibilityRole="button" style={styles.homeCard} onPress={onPress}>
       <Text style={styles.homeCardTitle}>{title}</Text>
       <Text style={styles.homeCardDescription}>{description}</Text>
       <Text style={styles.homeCardAction}>{actionText}</Text>
@@ -1028,10 +1079,21 @@ function HomeCard({ title, description, actionText, onPress }: any) {
   );
 }
 
-function Btn({ title, onPress }: any) {
+function Btn({ title, onPress, disabled = false, secondary = false }: {
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+  secondary?: boolean;
+}) {
   return (
-    <TouchableOpacity style={styles.button} onPress={onPress}>
-      <Text style={styles.buttonText}>{title}</Text>
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      style={[styles.button, secondary && styles.secondaryButton, disabled && styles.disabledButton]}
+      onPress={onPress}
+    >
+      <Text style={[styles.buttonText, secondary && styles.secondaryButtonText]}>{title}</Text>
     </TouchableOpacity>
   );
 }
@@ -1039,7 +1101,8 @@ function Btn({ title, onPress }: any) {
 function Center({ text }: { text: string }) {
   return (
     <View style={styles.center}>
-      <Text>{text}</Text>
+      <ActivityIndicator size="large" color="#1677ff" />
+      <Text style={styles.centerText}>{text}</Text>
     </View>
   );
 }
@@ -1051,20 +1114,29 @@ function Label({ children }: any) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    padding: 16,
-    backgroundColor: "#fff",
+    backgroundColor: "#f5f7fb",
+  },
+  pageContent: {
+    width: "100%",
+    maxWidth: 960,
+    alignSelf: "center",
+    padding: 20,
+    paddingBottom: 40,
   },
   center: {
     flex: 1,
     padding: 16,
-    backgroundColor: "#fff",
+    backgroundColor: "#f5f7fb",
     justifyContent: "center",
     alignItems: "center",
+    gap: 12,
   },
+  centerText: { color: "#475569", fontSize: 15 },
   title: {
     fontSize: 28,
     fontWeight: "bold",
-    marginBottom: 6,
+    color: "#172554",
+    marginBottom: 12,
   },
   subtitle: {
     color: "#555",
@@ -1083,32 +1155,53 @@ const styles = StyleSheet.create({
   },
   input: {
     borderWidth: 1,
-    borderColor: "#ccc",
-    padding: 10,
+    borderColor: "#cbd5e1",
+    backgroundColor: "#fff",
+    color: "#172554",
+    padding: 12,
+    minHeight: 44,
     marginVertical: 8,
-    borderRadius: 6,
+    borderRadius: 10,
   },
   textarea: {
     height: 110,
     textAlignVertical: "top",
   },
   button: {
-    backgroundColor: "#1677ff",
-    padding: 12,
-    borderRadius: 6,
+    backgroundColor: "#1664d9",
+    padding: 13,
+    minHeight: 44,
+    justifyContent: "center",
+    borderRadius: 10,
     marginVertical: 8,
   },
+  secondaryButton: { backgroundColor: "#fff", borderWidth: 1, borderColor: "#cbd5e1" },
+  secondaryButtonText: { color: "#1e40af" },
+  disabledButton: { opacity: 0.55 },
   buttonText: {
     color: "#fff",
     textAlign: "center",
     fontWeight: "600",
   },
-  homeCard: {
-    borderWidth: 1,
-    borderColor: "#e5e7eb",
-    borderRadius: 8,
+  homeIntro: {
+    backgroundColor: "#e8f0ff",
+    borderRadius: 14,
     padding: 16,
-    marginBottom: 14,
+  },
+  homeGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 12,
+    marginTop: 12,
+  },
+  homeCard: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 300,
+    borderWidth: 1,
+    borderColor: "#dbe3ef",
+    borderRadius: 14,
+    padding: 18,
     backgroundColor: "#fff",
   },
   homeCardTitle: {
@@ -1128,8 +1221,9 @@ const styles = StyleSheet.create({
   item: {
     padding: 12,
     borderWidth: 1,
-    borderColor: "#ddd",
-    borderRadius: 6,
+    borderColor: "#dbe3ef",
+    backgroundColor: "#fff",
+    borderRadius: 10,
     marginVertical: 5,
   },
   selected: {
@@ -1219,6 +1313,8 @@ const styles = StyleSheet.create({
   filterChipTextActive: {
     color: "#fff",
   },
+  loadingRow: { flexDirection: "row", alignItems: "center", gap: 8, marginVertical: 10 },
+  emptyState: { padding: 16, color: "#475569", backgroundColor: "#fff", borderRadius: 10, marginVertical: 8 },
   memberCard: {
     borderWidth: 1,
     borderColor: "#e5e7eb",
