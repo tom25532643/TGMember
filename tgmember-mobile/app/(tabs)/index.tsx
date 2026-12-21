@@ -35,6 +35,12 @@ import {
 
 const FOREVER_DATE = "2099-12-31";
 const MEMBER_PAGE_SIZE = 50;
+const expirationActions = [
+  { action: "one-month", label: "1 個月" },
+  { action: "three-months", label: "3 個月" },
+  { action: "forever", label: "永久" },
+  { action: "clear", label: "清除" },
+] as const;
 
 type Directory = "folder" | "audience" | "memberManagement";
 const directories = {
@@ -204,17 +210,20 @@ export default function IndexScreen() {
     [member.display_name, member.username, member.user_id].join(" ").toLowerCase()
   ), [managedMembers]);
   const today = todayDateOnly().getTime();
-  const visibleMembers = useMemo(() => {
+  const memberBuckets = useMemo(() => {
     const query = memberSearch.trim().toLowerCase();
-    if (!query && memberStatusFilter === "all") return managedMembers;
-    return managedMembers.filter((member, index) => {
-      if (query && !searchIndex[index].includes(query)) return false;
-      if (memberStatusFilter === "all") return true;
+    const buckets: Record<string, any[]> = { all: [], unset: [], active: [], expired: [], forever: [] };
+    managedMembers.forEach((member, index) => {
+      if (query && !searchIndex[index].includes(query)) return;
       const status = getExpirationStatus(expirationRecords[String(member.user_id)], today);
-      return status === memberStatusFilter ||
-        (memberStatusFilter === "active" && status === "forever");
+      buckets.all.push(member);
+      buckets[status].push(member);
+      // A permanent membership also qualifies for the existing active filter.
+      if (status === "forever") buckets.active.push(member);
     });
-  }, [managedMembers, searchIndex, memberSearch, memberStatusFilter, expirationRecords, today]);
+    return buckets;
+  }, [managedMembers, searchIndex, memberSearch, expirationRecords, today]);
+  const visibleMembers = memberBuckets[memberStatusFilter];
 
   function handleSelectFolder(folder: any | null) {
     setPreviewFailed(false);
@@ -986,9 +995,10 @@ export default function IndexScreen() {
             </Text>}
             {managedMembers.length > 0 && (
               <>
-                <Label>搜尋成員</Label>
                 <TextInput
-                  style={styles.input}
+                  accessibilityLabel="搜尋成員"
+                  style={[styles.input, styles.loginInput]}
+                  placeholderTextColor="#64748b"
                   value={memberSearch}
                   onChangeText={(value) => {
                     setMemberSearch(value);
@@ -996,10 +1006,9 @@ export default function IndexScreen() {
                   }}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholder="姓名、使用者名稱或 ID"
+                  placeholder="搜尋成員姓名、使用者名稱或 ID"
                 />
 
-                <Text style={styles.section}>狀態篩選</Text>
                 <View style={styles.filterRow}>
                   {["all", "unset", "active", "expired", "forever"].map((status) => (
                     <TouchableOpacity
@@ -1021,13 +1030,13 @@ export default function IndexScreen() {
                           memberStatusFilter === status && styles.filterChipTextActive,
                         ]}
                       >
-                        {statusLabel(status)}
+                        {statusLabel(status)} {memberBuckets[status].length}
                       </Text>
                     </TouchableOpacity>
                   ))}
                 </View>
                 <Text style={styles.itemSub}>
-                  符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
+                  顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} / {visibleMembers.length} 位 · 有效包含永久會員
                 </Text>
               </>
             )}
@@ -1038,47 +1047,36 @@ export default function IndexScreen() {
             {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
               const record = expirationRecords[String(member.user_id)];
               const status = getExpirationStatus(record, today);
-              const username = member.username ? `@${member.username}` : "未設定使用者名稱";
+              const name = member.display_name || member.username || String(member.user_id);
 
               return (
                 <View key={String(member.user_id)} style={styles.memberCard}>
-                  <Text style={styles.itemTitle}>
-                    {member.display_name || member.user_id}
-                  </Text>
-                  <Text style={styles.itemSub}>{username}</Text>
-                  <Text style={styles.itemSub}>使用者 ID：{member.user_id}</Text>
-                  <Text style={styles.itemSub}>
-                    到期日： {status === "forever" ? "永久" : record?.expiration_date || "未設定"}
-                  </Text>
-                  <Text style={[styles.statusBadge, statusStyle(status)]}>
-                    {statusLabel(status)}
-                  </Text>
-
+                  <View style={styles.memberDetails}>
+                    <View style={styles.identity}>
+                      <Text selectable style={styles.groupName}>{name}</Text>
+                      {member.username && <Text selectable style={styles.groupMeta}>@{member.username}</Text>}
+                      <Text selectable style={styles.groupMeta}>ID {member.user_id}</Text>
+                    </View>
+                    <View style={styles.expiryCell}>
+                      <Text style={[styles.statusBadge, statusStyle(status)]}>
+                        {statusLabel(status)}
+                      </Text>
+                      {(status === "expired" || status === "active") && (
+                        <Text style={styles.groupMeta}>到期日 {record.expiration_date}</Text>
+                      )}
+                    </View>
+                  </View>
                   <View style={styles.quickActions}>
-                    <TouchableOpacity
-                      style={styles.smallButton}
-                      onPress={() => handleUpdateMemberExpiration(member.user_id, "one-month")}
-                    >
-                      <Text style={styles.smallButtonText}>1 個月</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.smallButton}
-                      onPress={() => handleUpdateMemberExpiration(member.user_id, "three-months")}
-                    >
-                      <Text style={styles.smallButtonText}>3 個月</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.smallButton}
-                      onPress={() => handleUpdateMemberExpiration(member.user_id, "forever")}
-                    >
-                      <Text style={styles.smallButtonText}>永久</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.smallButton, styles.dangerButton]}
-                      onPress={() => handleUpdateMemberExpiration(member.user_id, "clear")}
-                    >
-                      <Text style={[styles.smallButtonText, styles.dangerButtonText]}>清除</Text>
-                    </TouchableOpacity>
+                    {expirationActions.map(({ action, label }) => (
+                      <TouchableOpacity key={action}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${name}，${label}效期`}
+                        style={[styles.expiryAction, action === "clear" && styles.dangerButton]}
+                        onPress={() => handleUpdateMemberExpiration(member.user_id, action)}
+                      >
+                        <Text style={[styles.expiryLabel, action === "clear" && styles.dangerButtonText]}>{label}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
                 </View>
               );
@@ -1557,6 +1555,7 @@ const styles = StyleSheet.create({
     marginVertical: 8,
   },
   filterChip: {
+    minHeight: 38, justifyContent: "center",
     borderWidth: 1,
     borderColor: "#cfd6df",
     borderRadius: 999,
@@ -1564,7 +1563,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   filterChipActive: {
-    backgroundColor: "#1677ff",
+    backgroundColor: "#1858bd",
     borderColor: "#1677ff",
   },
   filterChipText: {
@@ -1578,17 +1577,16 @@ const styles = StyleSheet.create({
   loadingRow: { flexDirection: "row", alignItems: "center", gap: 8, marginVertical: 10 },
   emptyState: { padding: 16, color: "#475569", backgroundColor: "#fff", borderRadius: 10, marginVertical: 8 },
   memberCard: {
-    borderWidth: 1,
-    borderColor: "#e5e7eb",
-    borderRadius: 8,
-    padding: 12,
-    marginVertical: 6,
-    backgroundColor: "#fff",
+    flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12,
+    borderBottomWidth: 1, borderBottomColor: "#e2e8f0", paddingVertical: 14,
   },
+  memberDetails: {
+    flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10,
+    flexGrow: 1, flexShrink: 1, flexBasis: 350, minWidth: 0,
+  },
+  identity: { flexBasis: 132, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  expiryCell: { flexBasis: 146, flexShrink: 1, alignItems: "flex-start" },
   statusBadge: {
-    alignSelf: "flex-start",
-    marginTop: 8,
-    marginBottom: 8,
     borderRadius: 999,
     overflow: "hidden",
     paddingHorizontal: 8,
@@ -1613,11 +1611,13 @@ const styles = StyleSheet.create({
     color: "#075985",
   },
   quickActions: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    marginTop: 4,
+    flexDirection: "row", flexWrap: "wrap", gap: 6, maxWidth: "100%",
   },
+  expiryAction: {
+    minHeight: 40, justifyContent: "center", alignItems: "center",
+    paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: "#bdd1ec",
+  },
+  expiryLabel: { fontSize: 14, fontWeight: "600", color: "#1858bd" },
   dangerButton: {
     borderColor: "#be123c",
   },
