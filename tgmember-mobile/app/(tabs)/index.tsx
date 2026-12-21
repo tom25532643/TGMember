@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   ActivityIndicator,
   Alert,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,6 +14,7 @@ import {
 
 import { resolveScreen, Screen } from "../../auth/authMachine";
 import {
+  getAuthState,
   sendPhone,
   sendCode,
   sendPassword,
@@ -32,6 +35,16 @@ import {
 
 const FOREVER_DATE = "2099-12-31";
 const MEMBER_PAGE_SIZE = 50;
+
+type Directory = "folder" | "audience" | "memberManagement";
+const directories = {
+  folder: { label: "盒子", load: getFolders },
+  audience: { label: "群組", load: loadSupergroups },
+  memberManagement: { label: "可管理群組", load: loadAdminSupergroups },
+};
+const LIST_TTL = 60_000;
+type ListState = "loading" | "ready" | "error";
+
 
 export default function IndexScreen() {
   const [screen, setScreen] = useState<Screen>("checking");
@@ -73,6 +86,60 @@ export default function IndexScreen() {
   const folderRequestSeq = useRef(0);
   const selectedFolderIdRef = useRef<number | null>(null);
 
+  const [folderDraft, setFolderDraft] = useState("");
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [listState, setListState] = useState<Partial<Record<Directory, ListState>>>({});
+  const pending = useRef(new Set<Directory>());
+  const refreshed = useRef<Partial<Record<Directory, number>>>({});
+
+  function openDirectory(kind: Directory) {
+    setScreen(kind);
+    if ((kind === "folder" && (folderSending || previewing)) ||
+        (kind === "audience" && sending) ||
+        (kind === "memberManagement" && memberLoading)) return;
+    const last = refreshed.current[kind];
+    if (!last || Date.now() - last >= LIST_TTL) void refreshDirectory(kind);
+  }
+
+  async function refreshDirectory(kind: Directory) {
+    if (pending.current.has(kind)) return;
+    pending.current.add(kind);
+    setListState(prev => ({ ...prev, [kind]: "loading" }));
+    try {
+      const response: any = await directories[kind].load(userId);
+      const items = Array.isArray(response) ? response : response?.data ?? response?.result;
+      if (!Array.isArray(items)) throw new Error("清單格式錯誤");
+      if (kind === "folder") {
+        setFolders(items);
+        handleSelectFolder(null);
+        setFolderLogs([`已載入 ${items.length} 個盒子。`]);
+      } else if (kind === "audience") {
+        setGroups(items);
+        setSelectedGroup(null);
+        log(`已載入 ${items.length} 個群組。`);
+      } else {
+        memberRequestSeq.current += 1;
+        selectedManagedGroupIdRef.current = null;
+        setMemberLoading(false);
+        setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+        setManagedGroups(items);
+        setSelectedManagedGroup(null);
+        setManagedMembers([]);
+        setExpirationRecords({});
+        setMemberLogs([`已載入 ${items.length} 個可管理群組。`]);
+      }
+      refreshed.current[kind] = Date.now();
+      setListState(prev => ({ ...prev, [kind]: "ready" }));
+    } catch {
+      delete refreshed.current[kind];
+      setListState(prev => ({ ...prev, [kind]: "error" }));
+    } finally {
+      pending.current.delete(kind);
+    }
+  }
+
+
   const log = (msg: string) => setLogs((current) => [...current, msg]);
   const flog = (msg: string) => setFolderLogs((current) => [...current, msg]);
 
@@ -98,11 +165,11 @@ export default function IndexScreen() {
     return date.toISOString().slice(0, 10);
   }
 
-  function getExpirationStatus(record: any) {
+  function getExpirationStatus(record: any, now: number) {
     const expiration = record?.expiration_date;
     if (!expiration) return "unset";
     if (expiration === FOREVER_DATE) return "forever";
-    return dateOnly(expiration) < todayDateOnly() ? "expired" : "active";
+    return dateOnly(expiration).getTime() < now ? "expired" : "active";
   }
 
   function statusLabel(status: string) {
@@ -116,13 +183,6 @@ export default function IndexScreen() {
     return labels[status] || status;
   }
 
-  function matchesMemberStatusFilter(status: string) {
-    if (memberStatusFilter === "all") return true;
-    if (memberStatusFilter === "active") {
-      return status === "active" || status === "forever";
-    }
-    return status === memberStatusFilter;
-  }
 
   function statusStyle(status: string) {
     if (status === "active") return styles.statusActive;
@@ -131,24 +191,25 @@ export default function IndexScreen() {
     return styles.statusUnset;
   }
 
-  function filteredManagedMembers() {
+  const searchIndex = useMemo(() => managedMembers.map(member =>
+    [member.display_name, member.username, member.user_id].join(" ").toLowerCase()
+  ), [managedMembers]);
+  const today = todayDateOnly().getTime();
+  const visibleMembers = useMemo(() => {
     const query = memberSearch.trim().toLowerCase();
-
-    return managedMembers.filter((member) => {
-      const record = expirationRecords[String(member.user_id)];
-      const status = getExpirationStatus(record);
-      const haystack = [member.display_name, member.username, member.user_id]
-        .join(" ")
-        .toLowerCase();
-
-      return (
-        (!query || haystack.includes(query)) &&
-        matchesMemberStatusFilter(status)
-      );
+    if (!query && memberStatusFilter === "all") return managedMembers;
+    return managedMembers.filter((member, index) => {
+      if (query && !searchIndex[index].includes(query)) return false;
+      if (memberStatusFilter === "all") return true;
+      const status = getExpirationStatus(expirationRecords[String(member.user_id)], today);
+      return status === memberStatusFilter ||
+        (memberStatusFilter === "active" && status === "forever");
     });
-  }
+  }, [managedMembers, searchIndex, memberSearch, memberStatusFilter, expirationRecords, today]);
 
   function handleSelectFolder(folder: any | null) {
+    setPreviewFailed(false);
+    setPreviewing(false);
     const folderId = folder?.id ?? null;
 
     folderRequestSeq.current += 1;
@@ -323,24 +384,9 @@ export default function IndexScreen() {
       Alert.alert("已儲存", "登入金鑰已更新。");
     }, "settings");
   }
-  async function handleLoadManagedGroups() {
-    await run(async () => {
-      const data: any = await loadAdminSupergroups(userId);
-      const list = Array.isArray(data) ? data : data.data || data.result || [];
-
-      memberRequestSeq.current += 1;
-      selectedManagedGroupIdRef.current = null;
-      setMemberLoading(false);
-      setMemberVisibleLimit(MEMBER_PAGE_SIZE);
-      setManagedGroups(list);
-      setSelectedManagedGroup(null);
-      setManagedMembers([]);
-      setExpirationRecords({});
-      setMemberLogs([`已載入 ${list.length} 個可管理群組。`]);
-    }, "memberManagement");
-  }
 
   async function handleSelectManagedGroup(group: any) {
+    if (memberLoading && selectedManagedGroupIdRef.current === String(group.chat_id || group.id)) return;
     selectedManagedGroupIdRef.current = String(group.chat_id || group.id);
     setMemberVisibleLimit(MEMBER_PAGE_SIZE);
     setSelectedManagedGroup(group);
@@ -438,27 +484,6 @@ export default function IndexScreen() {
     }
   }
 
-  async function handleLoadGroups() {
-    await run(async () => {
-      const data: any = await loadSupergroups(userId);
-      const list = Array.isArray(data) ? data : data.data || data.result || [];
-
-      setGroups(list);
-      setSelectedGroup(null);
-      log(`已載入 ${list.length} 個群組。`);
-    }, "audience");
-  }
-
-  async function handleLoadFolders() {
-    await run(async () => {
-      const res: any = await getFolders(userId);
-      const list = res.data || [];
-
-      setFolders(list);
-      handleSelectFolder(null);
-      log(`已載入 ${list.length} 個盒子。`);
-    }, "folder");
-  }
 
   async function handlePreviewFolderSend() {
     const folder = selectedFolder;
@@ -467,6 +492,9 @@ export default function IndexScreen() {
       Alert.alert("錯誤", "請先選擇盒子。");
       return;
     }
+    if (previewing) return;
+    setPreviewFailed(false);
+    setPreviewing(true);
 
     const requestId = ++folderRequestSeq.current;
     const folderId = folder.id;
@@ -498,8 +526,11 @@ export default function IndexScreen() {
       console.error("previewFolderSend error:", error);
 
       if (!isCurrentFolderRequest(requestId, folderId)) return;
+      setPreviewFailed(true);
       flog(`預覽失敗：${error?.message || "預覽失敗"}`);
       Alert.alert("錯誤", error?.message || "預覽失敗。");
+    } finally {
+      if (isCurrentFolderRequest(requestId, folderId)) setPreviewing(false);
     }
   }
 
@@ -509,7 +540,7 @@ export default function IndexScreen() {
       return;
     }
 
-    if (!messageText.trim()) {
+    if (!folderDraft.trim()) {
       Alert.alert("錯誤", "請輸入訊息內容。");
       return;
     }
@@ -533,7 +564,7 @@ export default function IndexScreen() {
       const res: any = await sendFolder(
         userId,
         selectedFolder.id,
-        messageText,
+        folderDraft,
         excludeChatIds,
       );
       const result = res.data || res;
@@ -693,38 +724,42 @@ export default function IndexScreen() {
     return (
       <Page title="TGMember">
         <View style={styles.homeIntro}>
-          <Text style={styles.subtitle}>Telegram 工作流程工具</Text>
-          <Text style={styles.info}>使用者 ID：{userId}</Text>
+          <ConnectionBadge userId={userId} />
+          <Text style={styles.muted}>使用者 ID · {userId}</Text>
         </View>
         <Text style={styles.section}>工作區</Text>
         <View style={styles.homeGrid}>
-        <HomeCard
-          title="盒子發送"
-          description="選擇 Telegram 盒子、預覽目標聊天室並發送訊息。"
-          actionText="開啟盒子發送"
-          onPress={() => setScreen("folder")}
-        />
+          <HomeCard
+            icon="folder-open-outline" tint="#1858bd" surface="#eaf2ff"
+            title="盒子發送"
+            description="選擇 Telegram 盒子、預覽目標聊天室並發送訊息。"
+            actionText="開啟盒子發送"
+            onPress={() => openDirectory("folder")}
+          />
 
-        <HomeCard
-          title="名單發送"
-          description="選擇 Telegram 群組，並限制人數發送訊息。"
-          actionText="開啟名單發送"
-          onPress={() => setScreen("audience")}
-        />
+          <HomeCard
+            icon="paper-plane-outline" tint="#6841bb" surface="#f2edff"
+            title="名單發送"
+            description="選擇 Telegram 群組，並限制人數發送訊息。"
+            actionText="開啟名單發送"
+            onPress={() => openDirectory("audience")}
+          />
 
-        <HomeCard
-          title="私密群組成員"
-          description="管理你擔任管理員的 Telegram 群組成員效期。"
-          actionText="開啟成員管理"
-          onPress={() => setScreen("memberManagement")}
-        />
+          <HomeCard
+            icon="people-outline" tint="#087565" surface="#dcf7ee"
+            title="私密群組成員"
+            description="管理你擔任管理員的 Telegram 群組成員效期。"
+            actionText="開啟成員管理"
+            onPress={() => openDirectory("memberManagement")}
+          />
 
-        <HomeCard
-          title="登入金鑰設定"
-          description="修改你用來登入 TGMember 的登入金鑰。"
-          actionText="開啟設定"
-          onPress={() => setScreen("settings")}
-        />
+          <HomeCard
+            icon="key-outline" tint="#a14d0c" surface="#fff3df"
+            title="登入金鑰設定"
+            description="修改你用來登入 TGMember 的登入金鑰。"
+            actionText="開啟設定"
+            onPress={() => setScreen("settings")}
+          />
         </View>
       </Page>
     );
@@ -733,9 +768,8 @@ export default function IndexScreen() {
 
   if (screen === "settings") {
     return (
-      <Page title="登入金鑰設定">
-        <Btn title="返回" secondary onPress={() => setScreen("home")} />
-        <Text style={styles.info}>Current 使用者 ID：{userId}</Text>
+      <Page title="登入金鑰設定" onBack={() => setScreen("home")} compact>
+        <Text style={styles.muted}>使用者 ID · {userId}</Text>
         <Label>登入金鑰</Label>
         <TextInput
           style={styles.input}
@@ -745,96 +779,103 @@ export default function IndexScreen() {
           autoCorrect={false}
           placeholder="新的登入金鑰"
         />
-        <Btn title="儲存登入金鑰" onPress={handleUpdateLoginKey} />
+        <Btn title="儲存登入金鑰" disabled={!newLoginKey.trim()} onPress={handleUpdateLoginKey} />
       </Page>
     );
   }
   if (screen === "folder") {
     return (
-      <Page title="盒子發送">
-        <Btn title="返回" secondary onPress={() => setScreen("home")} />
-        <Btn title="載入盒子" onPress={handleLoadFolders} />
+      <Page title="盒子發送" onBack={() => setScreen("home")}>
+        <DirectoryHeader kind="folder" count={folders.length}
+          state={listState.folder} busy={folderSending || previewing}
+          onRefresh={() => refreshDirectory("folder")} />
+        {listState.folder === "ready" && folders.length > 0 && (
+          <>
 
-        {folders.map((folder) => {
-          const selected = selectedFolder && selectedFolder.id === folder.id;
+            {folders.map((folder) => {
+              const selected = selectedFolder && selectedFolder.id === folder.id;
 
-          return (
-            <TouchableOpacity
-              key={folder.id}
-              style={[styles.item, selected && styles.selected]}
-              onPress={() => handleSelectFolder(folder)}
-            >
-              <Text style={styles.itemTitle}>{folder.title || folder.name}</Text>
-              <Text style={styles.itemSub}>folder_id: {folder.id}</Text>
-            </TouchableOpacity>
-          );
-        })}
+              return (
+                <TouchableOpacity
+                  key={folder.id}
+                  style={[styles.item, selected && styles.selected]}
+                  onPress={() => handleSelectFolder(folder)}
+                >
+                  <Text style={styles.itemTitle}>{folder.title || folder.name}</Text>
+                  <Text style={styles.itemSub}>盒子 ID： {folder.id}</Text>
+                </TouchableOpacity>
+              );
+            })}
 
-        <Btn title="預覽對象" onPress={handlePreviewFolderSend} />
+            <Btn title={previewing ? "正在預覽…" : "預覽對象"} disabled={!selectedFolder || previewing || folderSending} onPress={handlePreviewFolderSend} />
 
-        {folderChats.length > 0 && (
-          <View style={styles.chatSelectionHeader}>
-            <Text style={styles.itemSub}>
-              已選 {folderChats.length - getExcludedFolderChatIds().length} /{" "}
-              {folderChats.length}
-            </Text>
-            <View style={styles.chatSelectionActions}>
-              <TouchableOpacity
-                style={styles.smallButton}
-                onPress={() => setAllFolderChatsSelected(true)}
-              >
-                <Text style={styles.smallButtonText}>全選</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.smallButton}
-                onPress={() => setAllFolderChatsSelected(false)}
-              >
-                <Text style={styles.smallButtonText}>全不選</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        {folderChats.map((chat) => {
-          const chatId = getChatId(chat);
-          const checked = selectedFolderChatIds[String(chatId)] !== false;
-
-          return (
-            <TouchableOpacity
-              key={String(chatId)}
-              style={styles.chatOption}
-              onPress={() => toggleFolderChat(chatId)}
-            >
-              <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
-                {checked ? <Text style={styles.checkboxMark}>OK</Text> : null}
+            {previewing && <Skeleton />}
+            {previewFailed && <Text accessibilityRole="alert">預覽失敗，請重新預覽後再發送。</Text>}
+            {folderChats.length > 0 && (
+              <View style={styles.chatSelectionHeader}>
+                <Text style={styles.itemSub}>
+                  已選 {folderChats.length - getExcludedFolderChatIds().length} /{" "}
+                  {folderChats.length}
+                </Text>
+                <View style={styles.chatSelectionActions}>
+                  <TouchableOpacity
+                    style={styles.smallButton}
+                    onPress={() => setAllFolderChatsSelected(true)}
+                  >
+                    <Text style={styles.smallButtonText}>全選</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.smallButton}
+                    onPress={() => setAllFolderChatsSelected(false)}
+                  >
+                    <Text style={styles.smallButtonText}>全不選</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-              <Text style={styles.chatOptionText}>
-                {chat.title} ({chatId})
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+            )}
 
-        <Label>訊息內容</Label>
-        <TextInput
-          style={[styles.input, styles.textarea]}
-          multiline
-          value={messageText}
-          onChangeText={setMessageText}
-          placeholder="請輸入訊息"
-        />
+            {folderChats.map((chat) => {
+              const chatId = getChatId(chat);
+              const checked = selectedFolderChatIds[String(chatId)] !== false;
 
-        {folderSending ? (
-          <View style={styles.progressBox}>
-            <Text style={styles.progressTitle}>盒子發送中...</Text>
-            <Text style={styles.progressText}>
-              請不要關閉此畫面。
-            </Text>
-          </View>
-        ) : (
-          <Btn title="發送盒子" onPress={handleSendFolder} />
+              return (
+                <TouchableOpacity
+                  key={String(chatId)}
+                  style={styles.chatOption}
+                  onPress={() => toggleFolderChat(chatId)}
+                >
+                  <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
+                    {checked ? <Text style={styles.checkboxMark}>✓</Text> : null}
+                  </View>
+                  <Text style={styles.chatOptionText}>
+                    {chat.title} ({chatId})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+
+            <Label>訊息內容</Label>
+            <TextInput
+              style={[styles.input, styles.textarea]}
+              multiline
+              value={folderDraft}
+              onChangeText={setFolderDraft}
+              placeholder="請輸入訊息"
+            />
+
+            {folderSending ? (
+              <View style={styles.progressBox}>
+                <Text style={styles.progressTitle}>盒子發送中...</Text>
+                <Text style={styles.progressText}>
+                  請不要關閉此畫面。
+                </Text>
+              </View>
+            ) : (
+              <Btn title="發送盒子" disabled={previewing || previewFailed || !selectedFolder || !folderDraft.trim()} onPress={handleSendFolder} />
+            )}
+
+          </>
         )}
-
         <Text style={styles.section}>盒子發送紀錄</Text>
         {folderLogs.map((entry, index) => (
           <Text key={index} style={styles.log}>
@@ -846,156 +887,161 @@ export default function IndexScreen() {
   }
 
   if (screen === "memberManagement") {
-    const visibleMembers = filteredManagedMembers();
+
 
     return (
-      <Page title="私密群組成員">
-        <Btn title="返回" secondary onPress={() => setScreen("home")} />
-        <Btn title="載入可管理群組" onPress={handleLoadManagedGroups} />
+      <Page title="私密群組成員" onBack={() => setScreen("home")}>
+        <DirectoryHeader kind="memberManagement" count={managedGroups.length}
+          state={listState.memberManagement} busy={memberLoading}
+          onRefresh={() => refreshDirectory("memberManagement")} />
+        {listState.memberManagement === "ready" && managedGroups.length > 0 && (
+          <>
 
-        {managedGroups.map((group) => {
-          const id = group.chat_id || group.id;
-          const selected =
-            selectedManagedGroup &&
-            (selectedManagedGroup.chat_id || selectedManagedGroup.id) === id;
+            {managedGroups.map((group) => {
+              const id = group.chat_id || group.id;
+              const selected =
+                selectedManagedGroup &&
+                (selectedManagedGroup.chat_id || selectedManagedGroup.id) === id;
 
-          return (
-            <TouchableOpacity
-              key={String(id)}
-              style={[styles.item, selected && styles.selected]}
-              onPress={() => handleSelectManagedGroup(group)}
-            >
-              <Text style={styles.itemTitle}>
-                {group.title || group.name || `群組 ${id}`}
-              </Text>
-              <Text style={styles.itemSub}>chat_id: {String(id)}</Text>
-              <Text style={styles.itemSub}>
-                {group.is_channel ? "頻道" : "群組"} · {group.my_status || "admin"}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+              return (
+                <TouchableOpacity
+                  key={String(id)}
+                  style={[styles.item, selected && styles.selected]}
+                  onPress={() => handleSelectManagedGroup(group)}
+                >
+                  <Text style={styles.itemTitle}>
+                    {group.title || group.name || `群組 ${id}`}
+                  </Text>
+                  <Text style={styles.itemSub}>群組 ID：{String(id)}</Text>
+                  <Text style={styles.itemSub}>
+                    {group.is_channel ? "頻道" : "群組"} · {group.my_status || "admin"}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
 
-        {selectedManagedGroup && (
-          <Btn
-            title={memberLoading ? "同步成員中..." : "同步成員"}
-            disabled={memberLoading}
-            onPress={() => handleLoadManagedMembers()}
-          />
-        )}
+            {selectedManagedGroup && (
+              <Btn
+                title={memberLoading ? "同步成員中..." : "同步成員"}
+                disabled={memberLoading}
+                onPress={() => handleLoadManagedMembers()}
+              />
+            )}
 
-        <Label>搜尋成員</Label>
-        <TextInput
-          style={styles.input}
-          value={memberSearch}
-          onChangeText={(value) => {
-            setMemberSearch(value);
-            setMemberVisibleLimit(MEMBER_PAGE_SIZE);
-          }}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="名稱、username 或 user id"
-        />
-
-        <Text style={styles.section}>狀態篩選</Text>
-        <View style={styles.filterRow}>
-          {["all", "unset", "active", "expired", "forever"].map((status) => (
-            <TouchableOpacity
-              key={status}
-              style={[
-                styles.filterChip,
-                memberStatusFilter === status && styles.filterChipActive,
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: memberStatusFilter === status }}
-              onPress={() => {
-                setMemberStatusFilter(status);
+            <Label>搜尋成員</Label>
+            <TextInput
+              style={styles.input}
+              value={memberSearch}
+              onChangeText={(value) => {
+                setMemberSearch(value);
                 setMemberVisibleLimit(MEMBER_PAGE_SIZE);
               }}
-            >
-              <Text
-                style={[
-                  styles.filterChipText,
-                  memberStatusFilter === status && styles.filterChipTextActive,
-                ]}
-              >
-                {statusLabel(status)}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="姓名、使用者名稱或 ID"
+            />
 
-        {memberLoading && (
-          <View style={styles.loadingRow}>
-            <ActivityIndicator color="#1677ff" />
-            <Text style={styles.info}>正在同步群組成員及效期...</Text>
-          </View>
-        )}
-        <Text style={styles.itemSub}>
-          符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
-        </Text>
-        {!memberLoading && selectedManagedGroup && visibleMembers.length === 0 && (
-          <Text style={styles.emptyState}>目前沒有符合條件的成員。</Text>
-        )}
-
-        {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
-          const record = expirationRecords[String(member.user_id)];
-          const status = getExpirationStatus(record);
-          const username = member.username ? `@${member.username}` : "沒有 username";
-
-          return (
-            <View key={String(member.user_id)} style={styles.memberCard}>
-              <Text style={styles.itemTitle}>
-                {member.display_name || member.user_id}
-              </Text>
-              <Text style={styles.itemSub}>{username}</Text>
-              <Text style={styles.itemSub}>user_id: {member.user_id}</Text>
-              <Text style={styles.itemSub}>加入時間：未知</Text>
-              <Text style={styles.itemSub}>
-                到期日： {record?.expiration_date || "Unset"}
-              </Text>
-              <Text style={[styles.statusBadge, statusStyle(status)]}>
-                {statusLabel(status)}
-              </Text>
-
-              <View style={styles.quickActions}>
+            <Text style={styles.section}>狀態篩選</Text>
+            <View style={styles.filterRow}>
+              {["all", "unset", "active", "expired", "forever"].map((status) => (
                 <TouchableOpacity
-                  style={styles.smallButton}
-                  onPress={() => handleUpdateMemberExpiration(member.user_id, "one-month")}
+                  key={status}
+                  style={[
+                    styles.filterChip,
+                    memberStatusFilter === status && styles.filterChipActive,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: memberStatusFilter === status }}
+                  onPress={() => {
+                    setMemberStatusFilter(status);
+                    setMemberVisibleLimit(MEMBER_PAGE_SIZE);
+                  }}
                 >
-                  <Text style={styles.smallButtonText}>1M</Text>
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      memberStatusFilter === status && styles.filterChipTextActive,
+                    ]}
+                  >
+                    {statusLabel(status)}
+                  </Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.smallButton}
-                  onPress={() => handleUpdateMemberExpiration(member.user_id, "three-months")}
-                >
-                  <Text style={styles.smallButtonText}>3M</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.smallButton}
-                  onPress={() => handleUpdateMemberExpiration(member.user_id, "forever")}
-                >
-                  <Text style={styles.smallButtonText}>永久</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.smallButton, styles.dangerButton]}
-                  onPress={() => handleUpdateMemberExpiration(member.user_id, "clear")}
-                >
-                  <Text style={[styles.smallButtonText, styles.dangerButtonText]}>清除</Text>
-                </TouchableOpacity>
-              </View>
+              ))}
             </View>
-          );
-        })}
 
-        {visibleMembers.length > memberVisibleLimit && (
-          <Btn
-            title={`顯示更多（剩餘 ${visibleMembers.length - memberVisibleLimit} 位）`}
-            secondary
-            onPress={() => setMemberVisibleLimit((current) => current + MEMBER_PAGE_SIZE)}
-          />
+            {memberLoading && (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color="#1677ff" />
+                <Text style={styles.info}>正在同步群組成員及效期...</Text>
+              </View>
+            )}
+            <Text style={styles.itemSub}>
+              符合條件 {visibleMembers.length} / {managedMembers.length} 位 · 已顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} 位
+            </Text>
+            {!memberLoading && selectedManagedGroup && visibleMembers.length === 0 && (
+              <Text style={styles.emptyState}>目前沒有符合條件的成員。</Text>
+            )}
+
+            {memberLoading && !managedMembers.length && <Skeleton />}
+            {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
+              const record = expirationRecords[String(member.user_id)];
+              const status = getExpirationStatus(record, today);
+              const username = member.username ? `@${member.username}` : "未設定使用者名稱";
+
+              return (
+                <View key={String(member.user_id)} style={styles.memberCard}>
+                  <Text style={styles.itemTitle}>
+                    {member.display_name || member.user_id}
+                  </Text>
+                  <Text style={styles.itemSub}>{username}</Text>
+                  <Text style={styles.itemSub}>使用者 ID：{member.user_id}</Text>
+                  <Text style={styles.itemSub}>
+                    到期日： {status === "forever" ? "永久" : record?.expiration_date || "未設定"}
+                  </Text>
+                  <Text style={[styles.statusBadge, statusStyle(status)]}>
+                    {statusLabel(status)}
+                  </Text>
+
+                  <View style={styles.quickActions}>
+                    <TouchableOpacity
+                      style={styles.smallButton}
+                      onPress={() => handleUpdateMemberExpiration(member.user_id, "one-month")}
+                    >
+                      <Text style={styles.smallButtonText}>1M</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.smallButton}
+                      onPress={() => handleUpdateMemberExpiration(member.user_id, "three-months")}
+                    >
+                      <Text style={styles.smallButtonText}>3M</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.smallButton}
+                      onPress={() => handleUpdateMemberExpiration(member.user_id, "forever")}
+                    >
+                      <Text style={styles.smallButtonText}>永久</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.smallButton, styles.dangerButton]}
+                      onPress={() => handleUpdateMemberExpiration(member.user_id, "clear")}
+                    >
+                      <Text style={[styles.smallButtonText, styles.dangerButtonText]}>清除</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+
+            {visibleMembers.length > memberVisibleLimit && (
+              <Btn
+                title={`顯示更多（剩餘 ${visibleMembers.length - memberVisibleLimit} 位）`}
+                secondary
+                onPress={() => setMemberVisibleLimit((current) => current + MEMBER_PAGE_SIZE)}
+              />
+            )}
+
+          </>
         )}
-
         <Text style={styles.section}>成員紀錄</Text>
         {memberLogs.map((entry, index) => (
           <Text key={index} style={styles.log}>
@@ -1008,57 +1054,62 @@ export default function IndexScreen() {
 
   if (screen === "audience") {
     return (
-      <Page title="名單發送">
-        <Btn title="返回" secondary onPress={() => setScreen("home")} />
-        <Btn title="載入群組" onPress={handleLoadGroups} />
+      <Page title="名單發送" onBack={() => setScreen("home")}>
+        <DirectoryHeader kind="audience" count={groups.length}
+          state={listState.audience} busy={sending}
+          onRefresh={() => refreshDirectory("audience")} />
+        {listState.audience === "ready" && groups.length > 0 && (
+          <>
 
-        {groups.map((group) => {
-          const id = group.chat_id || group.id;
-          const selected =
-            selectedGroup && (selectedGroup.chat_id || selectedGroup.id) === id;
+            {groups.map((group) => {
+              const id = group.chat_id || group.id;
+              const selected =
+                selectedGroup && (selectedGroup.chat_id || selectedGroup.id) === id;
 
-          return (
-            <TouchableOpacity
-              key={String(id)}
-              style={[styles.item, selected && styles.selected]}
-              onPress={() => setSelectedGroup(group)}
-            >
-              <Text style={styles.itemTitle}>
-                {group.title || group.name || `群組 ${id}`}
-              </Text>
-              <Text style={styles.itemSub}>chat_id: {String(id)}</Text>
-            </TouchableOpacity>
-          );
-        })}
+              return (
+                <TouchableOpacity
+                  key={String(id)}
+                  style={[styles.item, selected && styles.selected]}
+                  onPress={() => setSelectedGroup(group)}
+                >
+                  <Text style={styles.itemTitle}>
+                    {group.title || group.name || `群組 ${id}`}
+                  </Text>
+                  <Text style={styles.itemSub}>群組 ID：{String(id)}</Text>
+                </TouchableOpacity>
+              );
+            })}
 
-        <Label>訊息內容</Label>
-        <TextInput
-          style={[styles.input, styles.textarea]}
-          multiline
-          value={messageText}
-          onChangeText={setMessageText}
-          placeholder="請輸入訊息"
-        />
+            <Label>訊息內容</Label>
+            <TextInput
+              style={[styles.input, styles.textarea]}
+              multiline
+              value={messageText}
+              onChangeText={setMessageText}
+              placeholder="請輸入訊息"
+            />
 
-        <Label>最多發送人數</Label>
-        <TextInput
-          style={styles.input}
-          value={maxCount}
-          onChangeText={setMaxCount}
-          keyboardType="numeric"
-        />
+            <Label>最多發送人數</Label>
+            <TextInput
+              style={styles.input}
+              value={maxCount}
+              onChangeText={setMaxCount}
+              keyboardType="numeric"
+            />
 
-        {sending ? (
-          <View style={styles.progressBox}>
-            <Text style={styles.progressTitle}>發送中...</Text>
-            <Text style={styles.progressText}>
-              佇列執行中，請不要關閉此畫面。
-            </Text>
-          </View>
-        ) : (
-          <Btn title="開始名單發送" onPress={handleSendAudience} />
+            {sending ? (
+              <View style={styles.progressBox}>
+                <Text style={styles.progressTitle}>發送中...</Text>
+                <Text style={styles.progressText}>
+                  佇列執行中，請不要關閉此畫面。
+                </Text>
+              </View>
+            ) : (
+              <Btn title="開始名單發送" disabled={!selectedGroup || !messageText.trim()} onPress={handleSendAudience} />
+            )}
+
+          </>
         )}
-
         <Text style={styles.section}>紀錄</Text>
         {logs.map((entry, index) => (
           <Text key={index} style={styles.log}>
@@ -1072,24 +1123,123 @@ export default function IndexScreen() {
   return <Center text="未知畫面" />;
 }
 
-function Page({ title, children }: any) {
+function ConnectionBadge({ userId }: { userId: string }) {
+  const [status, setStatus] = useState("Telegram 已授權");
+  const [checking, setChecking] = useState(false);
+  const request = useRef(false);
+  async function check() {
+    if (request.current) return;
+    request.current = true;
+    setChecking(true);
+    try {
+      const res: any = await getAuthState(userId);
+      const data = res.data ?? res;
+      const auth = data.auth_state || data.auth_state_raw?.["@type"];
+      const connection = data.connection_state?.["@type"] ?? data.connection_state;
+      if (!(data.is_ready || data.is_authorized || auth === "authorizationStateReady")) {
+        setStatus("Telegram 尚未授權");
+      } else if (connection === "connectionStateReady") {
+        setStatus("Telegram 已連線");
+      } else if (connection === "connectionStateWaitingForNetwork") {
+        setStatus("等待網路連線");
+      } else if (connection === "connectionStateConnecting" || connection === "connectionStateUpdating") {
+        setStatus("Telegram 連線中");
+      } else {
+        setStatus("Telegram 已授權");
+      }
+    } catch {
+      setStatus("無法確認連線");
+    } finally {
+      request.current = false;
+      setChecking(false);
+    }
+  }
+  const color = status === "Telegram 已連線" ? "#087565" :
+    status === "Telegram 已授權" ? "#1858bd" : "#994409";
   return (
-    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
-      <View style={styles.pageContent}>
-        <Text style={styles.title}>{title}</Text>
-        {children}
+    <Pressable style={styles.inline} accessibilityRole="button" disabled={checking}
+      accessibilityLabel={status + "，重新檢查狀態"} onPress={check}>
+      {checking ? <ActivityIndicator size="small" /> : <Ionicons name="ellipse" color={color} size={9} />}
+      <Text style={{ color, fontWeight: "600" }}>{checking ? "檢查中…" : status}</Text>
+      <Ionicons name="refresh-outline" size={16} color={color} />
+    </Pressable>
+  );
+}
+
+function Skeleton() {
+  return (
+    <View accessibilityLabel="載入中" accessibilityRole="progressbar" style={{ gap: 10 }}>
+      {[0, 1, 2].map(i => (
+        <View key={i} style={styles.item}>
+          <View style={{ height: 13, width: i === 1 ? "40%" : "60%", borderRadius: 6, backgroundColor: "#e2e8f0" }} />
+          <View style={{ height: 9, width: "25%", borderRadius: 5, backgroundColor: "#edf2f7", marginTop: 10 }} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function DirectoryHeader({ kind, count, state, busy, onRefresh }: {
+  kind: Directory; count: number; state?: ListState; busy: boolean; onRefresh: () => void;
+}) {
+  const label = directories[kind].label;
+  const loading = !state || state === "loading";
+  return (
+    <View>
+      <View style={styles.toolbar}>
+        <Text style={styles.itemTitle}>{label}{state === "ready" ? " · " + count : ""}</Text>
+        <Pressable accessibilityRole="button" style={styles.inline} disabled={loading || busy} onPress={onRefresh}>
+          <Ionicons name="refresh-outline" size={17} color="#1858bd" />
+          <Text style={busy || loading ? styles.muted : styles.homeCardAction}>
+            {loading ? "載入中…" : state === "error" ? "重試" : "重新整理"}
+          </Text>
+        </Pressable>
+      </View>
+      {loading && <Skeleton />}
+      {state === "error" && <Text accessibilityRole="alert" style={styles.emptyState}>無法載入{label}，請重試。</Text>}
+      {state === "ready" && !count && <Text style={styles.emptyState}>目前沒有{label}。</Text>}
+    </View>
+  );
+}
+
+function Page({ title, children, onBack, compact }: any) {
+  return (
+    <ScrollView key={title} style={styles.container} keyboardShouldPersistTaps="handled">
+      <View style={[styles.pageContent, compact && { maxWidth: 540 }]}>
+        {onBack && (
+          <Pressable accessibilityRole="button" style={[styles.inline, { alignSelf: "flex-start" }]} onPress={onBack}>
+            <Ionicons name="arrow-back" size={18} color="#1858bd" />
+            <Text style={styles.homeCardAction}>返回工作區</Text>
+          </Pressable>
+        )}
+        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+        {onBack ? <View style={styles.panel}>{children}</View> : children}
       </View>
     </ScrollView>
   );
 }
 
-function HomeCard({ title, description, actionText, onPress }: any) {
+function HomeCard({ title, description, actionText, onPress, icon, tint, surface }: any) {
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
   return (
-    <TouchableOpacity accessibilityRole="button" style={styles.homeCard} onPress={onPress}>
-      <Text style={styles.homeCardTitle}>{title}</Text>
+    <Pressable accessibilityRole="button" onPress={onPress}
+      onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
+      onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+      style={({ pressed }) => [styles.homeCard, (hover || focus) && styles.raised,
+        (hover || focus) && { borderColor: tint }, pressed && { backgroundColor: surface }]}>
+      <View style={styles.cardHeading}>
+        <View style={[styles.iconBox, { backgroundColor: surface }]}>
+          <Ionicons name={icon} color={tint} size={22} />
+        </View>
+        <Text style={styles.homeCardTitle}>{title}</Text>
+      </View>
       <Text style={styles.homeCardDescription}>{description}</Text>
-      <Text style={styles.homeCardAction}>{actionText}</Text>
-    </TouchableOpacity>
+      <View style={styles.cardFooter}>
+        <Text style={[styles.homeCardAction, { color: tint }]}>{actionText}</Text>
+        <Ionicons name="arrow-forward" color={tint} size={18} />
+      </View>
+    </Pressable>
   );
 }
 
@@ -1220,10 +1370,18 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   homeIntro: {
-    backgroundColor: "#e8f0ff",
-    borderRadius: 14,
-    padding: 16,
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    flexWrap: "wrap", paddingHorizontal: 14, paddingVertical: 6,
+    backgroundColor: "#e8f0ff", borderRadius: 14,
   },
+  toolbar: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center" },
+  muted: { color: "#475569", fontSize: 14 },
+  inline: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44 },
+  panel: { borderRadius: 16, padding: 16, backgroundColor: "#fff", borderWidth: 1, borderColor: "#dbe3ef" },
+  cardHeading: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 12 },
+  iconBox: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 12 },
+  cardFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: "auto" },
+  raised: { transform: [{ translateY: -2 }], boxShadow: "0px 8px 20px rgba(30, 58, 100, 0.10)" },
   homeGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1233,7 +1391,7 @@ const styles = StyleSheet.create({
   homeCard: {
     flexGrow: 1,
     flexShrink: 1,
-    flexBasis: 300,
+    flexBasis: 320,
     borderWidth: 1,
     borderColor: "#dbe3ef",
     borderRadius: 14,
@@ -1241,9 +1399,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
   },
   homeCardTitle: {
+    color: "#172554", flexShrink: 1,
     fontSize: 18,
     fontWeight: "700",
-    marginBottom: 8,
   },
   homeCardDescription: {
     color: "#555",
@@ -1251,7 +1409,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   homeCardAction: {
-    color: "#1677ff",
+    color: "#1858bd",
     fontWeight: "700",
   },
   item: {
@@ -1263,6 +1421,7 @@ const styles = StyleSheet.create({
     marginVertical: 5,
   },
   selected: {
+    borderColor: "#1664d9",
     backgroundColor: "#dbeafe",
   },
   itemTitle: {
