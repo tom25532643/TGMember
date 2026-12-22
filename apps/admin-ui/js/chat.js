@@ -17,7 +17,7 @@ const date = new Intl.DateTimeFormat("zh-TW", {month:"numeric",day:"numeric"});
 const mediaLabels = {messageSticker:"貼圖", messageVideo:"影片", messagePhoto:"照片",
   messageDocument:"文件", messageVoiceNote:"語音訊息", messageAudio:"音訊", messageAnimation:"動畫"};
 let room = null;
-let limit = 50;
+let limit = 20;
 let onlyUnread = false;
 let listing = false;
 let socket, retryTimer, heartbeat;
@@ -402,9 +402,14 @@ async function start() {
   if (!user) return location.replace("login.html");
   try {
     const auth = await tdlibApi.getAuthState(user);
-    if (!auth.ok || auth.data?.auth_state !== "authorizationStateReady") return location.replace("login.html");
-  } catch {
-    status("無法確認登入");
+    if (!auth?.ok || !auth.data?.auth_state) throw new Error("尚未取得登入狀態");
+    if (auth.data.auth_state !== "authorizationStateReady") return location.replace("login.html");
+  } catch (error) {
+    if (error.status === 404 && error.data?.detail === "Session not found") {
+      localStorage.removeItem("user_id");
+      return location.replace("login.html");
+    }
+    status(error.name === "TimeoutError" ? "登入確認逾時（10 秒）" : "無法確認登入");
     $("listStatus").textContent = "登入檢查失敗，請重新整理。";
     $("refresh").onclick = () => location.reload();
     return;

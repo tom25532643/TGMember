@@ -2,26 +2,47 @@ const TDLIB_BASE = window.TGMEMBER_CONFIG.TDLIB_BASE;
 const BACKEND_BASE = window.TGMEMBER_CONFIG.BACKEND_BASE;
 
 async function httpJson(url, options = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-
-  let data = null;
-
+  const { timeoutMs, signal, ...request } = options;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+  const timeout = timeoutMs ?? ((request.method || "GET") === "GET" ? 35000 : 0);
+  let timedOut = false;
+  const timer = timeout ? setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, timeout) : null;
   try {
-    data = await res.json();
-  } catch (err) {}
-
-  if (!res.ok) {
-    const error = new Error(
-      data?.detail?.message || data?.detail || data?.message || `HTTP ${res.status}`,
-    );
-    error.status = res.status;
-    error.data = data;
+    // A bodyless GET does not need a JSON Content-Type or a CORS preflight.
+    const headers = new Headers(request.headers);
+    if (request.body != null && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const res = await fetch(url, { ...request, headers, signal: controller.signal });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      if (res.ok && res.status !== 204) throw new Error("伺服器回應格式錯誤");
+    }
+    if (!res.ok) {
+      const error = new Error(
+        data?.detail?.message || data?.detail || data?.message || `HTTP ${res.status}`,
+      );
+      error.status = res.status;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  } catch (error) {
+    if (timedOut) throw new DOMException("連線逾時", "TimeoutError");
     throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
-  return data;
 }
 
 window.tdlibApi = {
@@ -54,11 +75,12 @@ window.tdlibApi = {
   },
 
   getAuthState(userId) {
-    return httpJson(`${TDLIB_BASE}/auth/state/${encodeURIComponent(userId)}`);
+    return httpJson(`${TDLIB_BASE}/auth/state/${encodeURIComponent(userId)}`, { timeoutMs: 10000 });
   },
 
   closeSession(userId) {
     return httpJson(`${TDLIB_BASE}/auth/close/${encodeURIComponent(userId)}`, {
+      timeoutMs: 15000,
       method: "POST",
     });
   },
