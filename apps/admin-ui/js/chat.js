@@ -12,7 +12,7 @@ const rows = new Map();
 const drafts = new Map();
 const sending = new Set();
 const errors = new Map();
-const clock = new Intl.DateTimeFormat("zh-TW", {hour:"2-digit",minute:"2-digit",hour12:false});
+const clock = new Intl.DateTimeFormat("zh-TW", {hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const date = new Intl.DateTimeFormat("zh-TW", {month:"numeric",day:"numeric"});
 const mediaLabels = {messageSticker:"貼圖", messageVideo:"影片", messagePhoto:"照片",
   messageDocument:"文件", messageVoiceNote:"語音訊息", messageAudio:"音訊", messageAnimation:"動畫"};
@@ -131,6 +131,9 @@ function updatePreview(msg) {
 function bubble(msg) {
   const node = element("article", "bubble" + (msg.is_outgoing ? " self" : ""));
   const media = msg.media;
+  if (!msg.is_outgoing && msg.sender_id != null) {
+    node.append(element("div", "sender", String(msg.sender_id)));
+  }
   if (media?.file_id && ["photo","video"].includes(media.type)) {
     const photo = media.type === "photo";
     const file = document.createElement(photo ? "img" : "video");
@@ -145,8 +148,19 @@ function bubble(msg) {
     file.src = api + "/files/" + uid + "/" + encodeURIComponent(media.file_id);
     node.append(file);
   }
-  if (msg.text || !node.childNodes.length) node.append(element("div","",msg.text || preview(msg)));
-  node.append(element("small","meta",(msg.is_outgoing ? "我" : msg.sender_id || "對方") + " · " + stamp(msg.date)));
+  const line = element("div", "bubble-line");
+  if (msg.text || !media?.file_id || !["photo", "video"].includes(media.type)) {
+    line.append(element("span", "message-text", msg.text || mediaLabels[msg.content_type] || "其他訊息"));
+  }
+  const label = stamp(msg.date);
+  if (label) {
+    const time = element("time", "meta", label);
+    const sentAt = new Date(msg.date * 1000);
+    time.dateTime = sentAt.toISOString();
+    time.title = sentAt.toLocaleString("zh-TW", {hourCycle:"h23"});
+    line.append(time);
+  }
+  node.append(line);
   return node;
 }
 
