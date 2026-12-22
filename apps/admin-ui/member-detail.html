@@ -1,20 +1,26 @@
-﻿<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="UTF-8" />
-  <title>TGMember - 成員詳細資料</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="css/app.css?v=20260624-admin-style-4" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>平台帳號詳細資料 · TGMember</title>
+  <link rel="stylesheet" href="css/app.css?v=20260624-admin-style-4">
+  <link rel="stylesheet" href="css/areas.css?v=1">
 </head>
-<body>
-  <div class="topbar">
-    <h1>成員詳細資料</h1>
-    <div class="topbar-actions">
-      <button class="secondary" onclick="window.location.href = 'members.html'">回成員列表</button>
-    </div>
-  </div>
-
+<body class="workspace">
+  <header class="mast">
+    <strong>TGMember</strong>
+    <nav aria-label="管理區域">
+      <a href="index.html">Telegram 工作區</a>
+      <a href="members.html" aria-current="page">平台管理</a>
+    </nav>
+    <button type="button" id="logoutBtn">登出</button>
+  </header>
   <main class="container">
+    <div class="headline"><h1>平台帳號詳細資料</h1><span id="session" role="status">正在確認登入狀態…</span></div>
+    <button id="retry" hidden>重新連線</button>
+    <div id="content" hidden>
+      <p><a href="members.html">← 返回平台帳號列表</a></p>
     <section class="panel">
       <h2>基本資料</h2>
       <div id="member-basic"></div>
@@ -25,16 +31,19 @@
       <h2>登入金鑰</h2>
       <p class="muted">請把這組金鑰提供給使用者。使用者登入後，也可以在 PWA 設定中自行修改。</p>
       <form id="login-key-form">
-        <input id="login-key-input" type="text" placeholder="登入金鑰" required />
+        <input id="login-key-input" type="password" aria-label="登入金鑰" autocomplete="off" placeholder="登入金鑰" required />
+        <button type="button" id="reveal">顯示金鑰</button>
         <button id="generate-login-key" type="button">產生金鑰</button>
         <button class="primary" type="submit">更新登入金鑰</button>
       </form>
       <div id="login-key-message"></div>
     </section>
-  </main>
 
-  <script src="js/config.js?v=20260624-login-key-4"></script>
+    </div>
+  </main>
+  <script src="js/config.js"></script>
   <script src="js/api.js?v=20260624-login-key-4"></script>
-  <script src="./js/member-detail.js?v=20260624-login-key-4"></script>
+  <script src="js/index.js?v=areas1"></script>
+  <script src="js/member-detail.js?v=areas1"></script>
 </body>
 </html>

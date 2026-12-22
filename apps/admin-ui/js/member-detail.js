@@ -50,7 +50,7 @@ function renderMember(member) {
   memberBasic.innerHTML = `
     <p><strong>ID:</strong> ${member.id}</p>
     <p><strong>名稱：</strong> ${escapeHtml(member.name)}</p>
-    <p><strong>登入金鑰：</strong> ${escapeHtml(member.username)}</p>
+
   `;
   loginKeyInput.value = member.username || "";
 }
@@ -90,4 +90,10 @@ loginKeyForm.addEventListener("submit", async (event) => {
   }
 });
 
-loadMember();
+const reveal = document.getElementById("reveal");
+reveal.onclick = () => {
+  const visible = loginKeyInput.type === "text";
+  loginKeyInput.type = visible ? "password" : "text";
+  reveal.textContent = visible ? "顯示金鑰" : "隱藏金鑰";
+};
+window.workspaceReady.then(ok => { if (ok) loadMember(); });

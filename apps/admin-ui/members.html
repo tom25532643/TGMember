@@ -1,53 +1,52 @@
-﻿<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="UTF-8" />
-  <title>TGMember - 成員 / 登入金鑰</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="css/app.css?v=20260624-admin-style-4" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>平台管理 · TGMember</title>
+  <link rel="stylesheet" href="css/app.css?v=20260624-admin-style-4">
+  <link rel="stylesheet" href="css/areas.css?v=1">
 </head>
-<body>
-  <div class="topbar">
-    <h1>成員 / 登入金鑰</h1>
-    <div class="topbar-actions">
-      <button class="secondary" onclick="window.location.href = 'index.html'">回首頁</button>
-    </div>
-  </div>
-
+<body class="workspace">
+  <header class="mast">
+    <strong>TGMember</strong>
+    <nav aria-label="管理區域">
+      <a href="index.html">Telegram 工作區</a>
+      <a href="members.html" aria-current="page">平台管理</a>
+    </nav>
+    <button type="button" id="logoutBtn">登出</button>
+  </header>
   <main class="container">
-    <section class="panel">
-      <h2>建立成員</h2>
-      <form id="create-member-form">
-        <input id="member-name" type="text" placeholder="名稱" required />
-        <input id="member-username" type="text" placeholder="登入金鑰（留空會自動產生）" />
-        <button id="generate-member-key" type="button">產生金鑰</button>
-        <button class="primary" type="submit">建立</button>
-      </form>
-      <div class="muted">登入金鑰留空時，系統會在建立成員時自動產生。</div>
-      <div id="create-member-message"></div>
-    </section>
-
-    <section class="panel">
-      <h2>成員列表</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>名稱</th>
-              <th>登入金鑰</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="members-table-body"></tbody>
-        </table>
-      </div>
-      <div id="members-error" class="error"></div>
-    </section>
+    <div class="headline"><h1>平台管理</h1><span id="session" role="status">正在確認登入狀態…</span></div>
+    <button id="retry" hidden>重新連線</button>
+    <div id="content" hidden>
+      <section class="panel">
+        <div class="headline">
+          <h2>平台帳號 <span id="count"></span></h2>
+          <input id="query" type="search" aria-label="搜尋平台帳號" placeholder="搜尋名稱或帳號 ID">
+        </div>
+        <p id="members-error" role="status">載入帳號中…</p>
+        <div id="accounts"></div>
+      </section>
+      <details class="panel">
+        <summary>建立平台帳號</summary>
+        <form id="create-member-form">
+          <input id="member-name" aria-label="帳號名稱" placeholder="帳號名稱" required>
+          <input id="member-username" aria-label="登入金鑰" placeholder="留空會自動產生登入金鑰" autocomplete="off">
+          <button id="generate-member-key" type="button">產生金鑰</button>
+          <button class="primary" type="submit">建立帳號</button>
+        </form>
+        <p id="create-member-message" role="status"></p>
+      </details>
+      <details class="panel">
+        <summary>平台群組 <span id="group-count"></span></summary>
+        <div id="groups" role="status">正在載入…</div>
+      </details>
+    </div>
   </main>
-
-  <script src="js/config.js?v=20260624-login-key-4"></script>
+  <script src="js/config.js"></script>
   <script src="js/api.js?v=20260624-login-key-4"></script>
-  <script src="./js/members.js?v=20260624-login-key-4"></script>
+  <script src="js/index.js?v=areas1"></script>
+  <script src="js/members.js?v=areas1"></script>
 </body>
 </html>

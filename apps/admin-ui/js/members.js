@@ -1,18 +1,9 @@
-﻿const membersTableBody = document.getElementById("members-table-body");
 const membersError = document.getElementById("members-error");
 const createMemberForm = document.getElementById("create-member-form");
 const createMemberMessage = document.getElementById("create-member-message");
 const memberNameInput = document.getElementById("member-name");
 const memberUsernameInput = document.getElementById("member-username");
 const generateMemberKeyBtn = document.getElementById("generate-member-key");
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function randomIndex(max) {
   const cryptoApi = globalThis.crypto || globalThis.msCrypto;
@@ -42,33 +33,59 @@ function setMessage(element, message, className = "") {
   element.className = className;
 }
 
-function renderMembers(members) {
-  membersTableBody.innerHTML = "";
+const search = document.getElementById("query");
+let accounts = [];
 
-  for (const member of members) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td>${member.id}</td>
-      <td>${escapeHtml(member.name)}</td>
-      <td>
-        <form class="login-key-form" data-member-id="${member.id}">
-          <input name="loginKey" type="text" value="${escapeHtml(member.username)}" required />
-          <button type="submit">更新</button>
-        </form>
-      </td>
-      <td><a href="./member-detail.html?id=${member.id}">檢視</a></td>
-    `;
-    membersTableBody.appendChild(tr);
+function renderRows(target, items, isAccount) {
+  const rows = document.createDocumentFragment();
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "account-row";
+    const name = document.createElement("strong");
+    name.textContent = item.name || item.title || "未命名";
+    const id = document.createElement("span");
+    id.textContent = "ID " + item.id;
+    row.append(name, id);
+    if (isAccount) {
+      const link = document.createElement("a");
+      link.href = "member-detail.html?id=" + encodeURIComponent(item.id);
+      link.textContent = "管理金鑰 →";
+      link.setAttribute("aria-label", "管理 " + name.textContent + " 的登入金鑰");
+      row.append(link);
+    }
+    rows.append(row);
   }
+  target.replaceChildren(rows);
+}
+
+function filterAccounts() {
+  const term = search.value.trim().toLowerCase();
+  const list = accounts.filter(a => String(a.id).includes(term) || (a.name || "").toLowerCase().includes(term));
+  document.getElementById("count").textContent = term ? list.length + " / " + accounts.length : accounts.length;
+  membersError.textContent = list.length ? "" : term ? "查無符合的帳號。" : "尚未建立帳號。";
+  renderRows(document.getElementById("accounts"), list, true);
 }
 
 async function loadMembers() {
-  membersError.textContent = "";
   try {
-    const members = await backendApi.getMembers();
-    renderMembers(members);
-  } catch (error) {
-    membersError.textContent = `成員載入失敗：${error.message}`;
+    const data = await backendApi.getMembers();
+    accounts = data.map(({ id, name }) => ({ id, name }));
+    filterAccounts();
+    search.oninput = filterAccounts;
+  } catch {
+    membersError.textContent = "帳號清單載入失敗，請重新整理。";
+  }
+}
+
+async function loadGroups() {
+  const target = document.getElementById("groups");
+  try {
+    const groups = await backendApi.getGroups();
+    document.getElementById("group-count").textContent = groups.length;
+    renderRows(target, groups, false);
+    if (!groups.length) target.textContent = "尚未建立平台群組。";
+  } catch {
+    target.textContent = "平台群組載入失敗，請重新整理。";
   }
 }
 
@@ -94,7 +111,8 @@ createMemberForm.addEventListener("submit", async (event) => {
 
   try {
     await backendApi.createMember(payload);
-    setMessage(createMemberMessage, "成員已建立，請把這組登入金鑰提供給使用者。", "success");
+    search.value = "";
+    setMessage(createMemberMessage, "帳號已建立。請從列表開啟「管理金鑰」查看。", "success");
     createMemberForm.reset();
     await loadMembers();
   } catch (error) {
@@ -102,25 +120,9 @@ createMemberForm.addEventListener("submit", async (event) => {
   }
 });
 
-membersTableBody.addEventListener("submit", async (event) => {
-  const form = event.target.closest(".login-key-form");
-  if (!form) return;
-
-  event.preventDefault();
-  membersError.textContent = "";
-
-  const memberId = form.dataset.memberId;
-  const loginKey = form.elements.loginKey.value.trim();
-
-  try {
-    await backendApi.updateMemberLoginKey(memberId, loginKey);
-    membersError.className = "success";
-    membersError.textContent = "登入金鑰已更新。";
-    await loadMembers();
-  } catch (error) {
-    membersError.className = "error";
-    membersError.textContent = `更新登入金鑰失敗：${error.message}`;
+window.workspaceReady.then(ok => {
+  if (ok) {
+    loadMembers();
+    loadGroups();
   }
 });
-
-loadMembers();

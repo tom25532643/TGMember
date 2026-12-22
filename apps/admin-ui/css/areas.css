@@ -1,0 +1,44 @@
+.workspace [hidden] {display:none!important}
+.workspace {background:#f5f7fb;color:#172554}
+.workspace .container,.mast {width:min(100% - 36px,1000px);margin:auto;padding:0}
+.mast,.mast nav,.headline,.account-row,.tool {display:flex;align-items:center;gap:14px}
+.mast {padding:22px 0;border-bottom:1px solid #dce4ef;flex-wrap:wrap}
+.mast strong {font-size:22px;letter-spacing:-.5px;margin-right:16px}
+.mast nav {gap:4px}
+.mast a {padding:10px 14px;font-weight:700;border-radius:9px;color:#475569}
+.mast a[aria-current],.mast a:hover {background:#e1edff;color:#174ea6;text-decoration:none}
+.mast button {margin-left:auto}
+.headline {justify-content:space-between;flex-wrap:wrap;margin:28px 0 20px}
+.workspace h1,.workspace h2 {margin:0}
+#session,.account-row span {color:#52637b}
+.tool-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.tool,.workspace .panel {background:white;border:1px solid #dbe3ef;border-radius:16px;padding:24px;box-shadow:0 2px 5px #17255406}
+.tool {color:#52637b;min-height:128px}
+.tool svg {width:46px;height:46px;flex:none;padding:11px;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;fill:none;border-radius:13px;background:#eaf2ff;color:#1858bd}
+.tool:nth-child(2) svg {background:#dcf7ee;color:#087565}
+.tool:nth-child(3) svg {background:#fff3df;color:#984808}
+.tool:nth-child(4) svg {background:#f2edff;color:#6841bb}
+.tool strong {display:block;font-size:18px;margin-bottom:5px;color:#172554}
+.tool b {margin-left:auto;font-size:20px;color:#1858bd}
+.tool:hover,.tool:focus-visible {border-color:#6e98d9;text-decoration:none;box-shadow:0 6px 18px #1725540d}
+.workspace .panel {margin:0 0 16px}
+.panel .headline {margin:0 0 12px}
+.workspace summary {cursor:pointer;font-size:16px;font-weight:700}
+.workspace summary span,.workspace h2 span {color:#1858bd}
+.workspace form {display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.workspace input {max-width:100%;min-width:0}
+.workspace form input {flex:1 1 190px}
+.account-row {padding:14px 0;border-top:1px solid #e4eaf2;flex-wrap:wrap}
+.account-row strong {overflow-wrap:anywhere}
+.account-row a {margin-left:auto;font-weight:bold;color:#1858bd}
+#members-error:empty {display:none}
+#groups {margin-top:14px}
+@media(max-width:700px){
+  .mast nav {order:3;width:100%}
+  .mast a {flex:1;text-align:center;padding:10px 4px}
+  .tool-grid {grid-template-columns:1fr}
+  .tool,.workspace .panel {padding:16px}
+  .tool {min-height:108px}
+  #query {width:100%}
+  .headline {margin:18px 0}
+}
