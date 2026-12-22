@@ -186,11 +186,18 @@ export default function IndexScreen() {
     return `${result.getFullYear()}-${month}-${day}`;
   }
 
-  function getExpirationStatus(record: any, now: number) {
+  function calendarDay(date: Date) {
+    // Compare local calendar dates independently of daylight-saving transitions.
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+  }
+
+  function expirationInfo(record: any, today: number) {
     const expiration = record?.expiration_date;
-    if (!expiration) return "unset";
-    if (expiration === FOREVER_DATE) return "forever";
-    return dateOnly(expiration).getTime() < now ? "expired" : "active";
+    if (!expiration) return { status: "unset", days: null };
+    if (expiration === FOREVER_DATE) return { status: "forever", days: null };
+    const days = calendarDay(dateOnly(expiration)) - today;
+    const status = days < 0 ? "expired" : days <= 7 ? "soon" : "active";
+    return { status, days };
   }
 
   function statusLabel(status: string) {
@@ -198,6 +205,7 @@ export default function IndexScreen() {
       all: "全部",
       unset: "未設定",
       active: "有效",
+      soon: "7 天內到期",
       expired: "已過期",
       forever: "永久",
     };
@@ -206,6 +214,7 @@ export default function IndexScreen() {
 
 
   function statusStyle(status: string) {
+    if (status === "soon") return styles.statusSoon;
     if (status === "active") return styles.statusActive;
     if (status === "expired") return styles.statusExpired;
     if (status === "forever") return styles.statusForever;
@@ -215,18 +224,28 @@ export default function IndexScreen() {
   const searchIndex = useMemo(() => managedMembers.map(member =>
     [member.display_name, member.username, member.user_id].join(" ").toLowerCase()
   ), [managedMembers]);
-  const today = todayDateOnly().getTime();
+  const today = calendarDay(new Date());
+  const [, refreshDay] = useState(0);
+  useEffect(() => {
+    if (screen !== "memberManagement" || !selectedManagedGroup) return;
+    const midnight = todayDateOnly();
+    midnight.setDate(midnight.getDate() + 1);
+    const timer = setTimeout(() => refreshDay(n => n + 1), midnight.getTime() - Date.now() + 100);
+    return () => clearTimeout(timer);
+  }, [screen, selectedManagedGroup, today]);
   const memberBuckets = useMemo(() => {
     const query = memberSearch.trim().toLowerCase();
-    const buckets: Record<string, any[]> = { all: [], unset: [], active: [], expired: [], forever: [] };
+    const buckets: Record<string, any[]> = { all: [], unset: [], active: [], soon: [], expired: [], forever: [] };
+    const byDay = Array.from({ length: 8 }, (): any[] => []);
     managedMembers.forEach((member, index) => {
       if (query && !searchIndex[index].includes(query)) return;
-      const status = getExpirationStatus(expirationRecords[String(member.user_id)], today);
+      const { status, days } = expirationInfo(expirationRecords[String(member.user_id)], today);
       buckets.all.push(member);
-      buckets[status].push(member);
-      // A permanent membership also qualifies for the existing active filter.
-      if (status === "forever") buckets.active.push(member);
+      if (status === "soon" && days !== null) byDay[days].push(member);
+      else buckets[status].push(member);
+      if (status === "forever" || status === "soon") buckets.active.push(member);
     });
+    buckets.soon = byDay.flat();
     return buckets;
   }, [managedMembers, searchIndex, memberSearch, expirationRecords, today]);
   const visibleMembers = memberBuckets[memberStatusFilter];
@@ -1027,7 +1046,7 @@ export default function IndexScreen() {
                 />
 
                 <View style={styles.filterRow}>
-                  {["all", "unset", "active", "expired", "forever"].map((status) => (
+                  {["all", "unset", "active", "soon", "expired", "forever"].map((status) => (
                     <TouchableOpacity
                       key={status}
                       style={[
@@ -1053,7 +1072,7 @@ export default function IndexScreen() {
                   ))}
                 </View>
                 <Text style={styles.itemSub}>
-                  顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} / {visibleMembers.length} 位 · 有效包含永久會員
+                  顯示 {Math.min(memberVisibleLimit, visibleMembers.length)} / {visibleMembers.length} 位 · {memberStatusFilter === "soon" ? "含今天至第 7 天，依到期日排序" : "有效包含即將到期及永久會員"}
                 </Text>
               </>
             )}
@@ -1063,7 +1082,7 @@ export default function IndexScreen() {
             {memberLoading && !managedMembers.length && <Skeleton />}
             {visibleMembers.slice(0, memberVisibleLimit).map((member) => {
               const record = expirationRecords[String(member.user_id)];
-              const status = getExpirationStatus(record, today);
+              const { status, days } = expirationInfo(record, today);
               const saving = updating.has(`${current.chat_id || current.id}:${member.user_id}`);
               const name = member.display_name || member.username || String(member.user_id);
 
@@ -1077,9 +1096,9 @@ export default function IndexScreen() {
                     </View>
                     <View style={styles.expiryCell}>
                       <Text style={[styles.statusBadge, statusStyle(status)]}>
-                        {statusLabel(status)}
+                        {status === "soon" ? (days === 0 ? "今天到期" : `剩 ${days} 天`) : statusLabel(status)}
                       </Text>
-                      {(status === "expired" || status === "active") && (
+                      {days !== null && (
                         <Text style={styles.groupMeta}>到期日 {record.expiration_date}</Text>
                       )}
                     </View>
@@ -1620,6 +1639,10 @@ const styles = StyleSheet.create({
   statusUnset: {
     backgroundColor: "#f2f4f7",
     color: "#475467",
+  },
+  statusSoon: {
+    backgroundColor: "#fff1d6",
+    color: "#92400e",
   },
   statusActive: {
     backgroundColor: "#dcfce7",
