@@ -90,3 +90,10 @@ textarea{resize:none;max-height:144px;line-height:24px}
 .document-info{min-width:0;overflow-wrap:anywhere}
 .document-name{font-weight:600;unicode-bidi:isolate}
 .document-detail{display:block;color:#496074;margin-top:2px}
+
+.bubble .chat-link{display:inline;padding:0;color:#1257a4;font-size:inherit;font-weight:inherit;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+.bubble .chat-link:hover{background:#d1e5ff}
+.link-host{color:#425970;unicode-bidi:isolate}
+.bubble>.chat-link{display:block;border-top:1px solid #abc8d5;padding:8px 0;margin-top:6px;text-align:center}
+.image-document{margin-bottom:6px}
+.show-image{background:#ffffffb0}

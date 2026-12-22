@@ -43,6 +43,11 @@ function stamp(seconds, brief = false) {
 
 function preview(msg) {
   if (!msg) return "尚無訊息";
+  if (msg.is_image || msg.media?.is_image || msg.content_type === "messagePhoto") {
+    const label = msg.text || msg.media?.file_name;
+    return (msg.is_outgoing ? "我： " : "") + "圖片" +
+      (label && !["[Photo]", "[Document]"].includes(label) ? " · " + label : "");
+  }
   if (msg.content_type === "messageDocument") {
     const name = msg.media?.file_name || (msg.text !== "[Document]" && msg.text);
     return (msg.is_outgoing ? "我： " : "") + (name ? "附件 · " + name : "文件附件");
@@ -156,6 +161,75 @@ function documentCard(media) {
   return card;
 }
 
+function webLink(label, target, embedded = false) {
+  if (typeof target !== "string") return null;
+  let url;
+  try {
+    const raw = target.trim();
+    if (!/^(?:https?:\/\/|(?:[\w-]+\.)+[a-z]{2,}(?:[/?#]|$))/i.test(raw)) return null;
+    url = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+  } catch { return null; }
+  const a = element("a", "chat-link", label);
+  a.href = url.href;
+  a.title = url.href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  if (embedded) a.append(element("small", "link-host", " (" + url.hostname + ")"));
+  return a;
+}
+
+function messageText(text, links = []) {
+  const body = element("span", "message-text");
+  const ranges = links.slice().sort((a,b) => a.offset - b.offset);
+  if (!ranges.length) {
+    // Also recognize plain URLs from servers that do not provide entities yet.
+    for (const match of text.matchAll(/https?:\/\/[^\s<>"，。！？、]+/gi)) {
+      const label = match[0].replace(/[.,;!?)）]+$/, "");
+      ranges.push({offset:match.index, length:label.length});
+    }
+  }
+  if (!ranges.length) {
+    body.textContent = text;
+    return body;
+  }
+  let pos = 0;
+  for (const {offset, length, url} of ranges) {
+    if (!Number.isInteger(offset) || !Number.isInteger(length) ||
+        offset < pos || length < 1 || offset + length > text.length) continue;
+    const label = text.slice(offset, offset + length);
+    const a = webLink(label, url ?? label, url != null);
+    if (!a) continue;
+    body.append(text.slice(pos, offset), a);
+    pos = offset + length;
+  }
+  body.append(text.slice(pos));
+  return body;
+}
+
+function imageDocument(media) {
+  const wrapper = element("div", "image-document");
+  const show = id => {
+    const img = element("img", "attachment");
+    img.alt = media.file_name || "圖片附件";
+    img.loading = "lazy";
+    if (media.width && media.height) img.style.aspectRatio = media.width + "/" + media.height;
+    img.onerror = () => wrapper.replaceChildren(documentCard(media));
+    img.src = api + "/files/" + uid + "/" + encodeURIComponent(id);
+    wrapper.replaceChildren(img);
+  };
+  if (media.thumbnail_id) show(media.thumbnail_id);
+  else {
+    wrapper.append(documentCard(media));
+    if (media.file_id) {
+      const button = element("button", "show-image", "載入圖片");
+      button.onclick = () => show(media.file_id);
+      wrapper.append(button);
+    }
+  }
+  return wrapper;
+}
+
 function bubble(msg) {
   const node = element("article", "bubble" + (msg.is_outgoing ? " self" : ""));
   const media = msg.media;
@@ -177,10 +251,10 @@ function bubble(msg) {
     node.append(file);
   }
   const isDocument = msg.content_type === "messageDocument" || media?.type === "document";
-  if (isDocument) node.append(documentCard(media));
+  if (isDocument) node.append(media?.is_image ? imageDocument(media) : documentCard(media));
   const line = element("div", "bubble-line");
   if (msg.text || (!isDocument && (!media?.file_id || !["photo", "video"].includes(media.type)))) {
-    line.append(element("span", "message-text", msg.text || mediaLabels[msg.content_type] || "其他訊息"));
+    line.append(messageText(msg.text || mediaLabels[msg.content_type] || "其他訊息", msg.links));
   }
   const label = stamp(msg.date);
   if (label) {
@@ -191,6 +265,10 @@ function bubble(msg) {
     line.append(time);
   }
   node.append(line);
+  for (const button of msg.url_buttons || []) {
+    const a = webLink(button.text || "開啟連結", button.url, true);
+    if (a) node.append(a);
+  }
   return node;
 }
 

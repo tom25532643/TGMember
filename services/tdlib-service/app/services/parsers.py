@@ -1,3 +1,12 @@
+def is_image_document(document: dict) -> bool:
+    mime = (document.get("mime_type") or "").lower()
+    if mime in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"}:
+        return True
+    return mime in {"", "application/octet-stream"} and (
+        document.get("file_name") or ""
+    ).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp"))
+
+
 def parse_message(message: dict) -> dict:
     content = message.get("content") or {}
     content_type = content.get("@type")
@@ -27,6 +36,15 @@ def parse_message(message: dict) -> dict:
             "mime_type": document.get("mime_type") or "",
             "size": file.get("size") or None,
         }
+        if is_image_document(document):
+            thumb = document.get("thumbnail") or {}
+            result["media"].update({
+                "is_image": True,
+                "file_id": file.get("id"),
+                "thumbnail_id": (thumb.get("file") or {}).get("id"),
+                "width": thumb.get("width"),
+                "height": thumb.get("height"),
+            })
 
     elif content_type == "messagePhoto":
         photo = content.get("photo") or {}
@@ -64,6 +82,28 @@ def parse_message(message: dict) -> dict:
         caption = content.get("caption") or {}
         result["text"] = caption.get("text", "")
 
+    # Telegram offsets are UTF-16 code units, also used by JS String.slice.
+    formatted = (content.get("text") if content_type == "messageText" else content.get("caption")) or {}
+    links = []
+    for entity in formatted.get("entities") or []:
+        kind = entity.get("type") or {}
+        if kind.get("@type") in {"textEntityTypeUrl", "textEntityTypeTextUrl"}:
+            links.append({
+                "offset": entity.get("offset"),
+                "length": entity.get("length"),
+                "url": kind.get("url") if kind["@type"] == "textEntityTypeTextUrl" else None,
+            })
+    if links:
+        result["links"] = links
+
+    buttons = []
+    for row in (message.get("reply_markup") or {}).get("rows") or []:
+        for button in row:
+            action = button.get("type") or {}
+            if action.get("@type") == "inlineKeyboardButtonTypeUrl":
+                buttons.append({"text": button.get("text"), "url": action.get("url")})
+    if buttons:
+        result["url_buttons"] = buttons
     return result
 
 def parse_message_preview(msg: dict | None) -> dict | None:
@@ -74,16 +114,20 @@ def parse_message_preview(msg: dict | None) -> dict | None:
     content_type = content.get('@type')
 
     text = ""
+    is_image = False
 
     if content_type == 'messageText':
         text = content.get('text', {}).get('text')
 
     elif content_type == 'messagePhoto':
-        text = '[Photo]'
+        is_image = True
+        text = (content.get('caption') or {}).get('text') or '[Photo]'
 
     elif content_type == 'messageDocument':
-        text = ((content.get('document') or {}).get('file_name')
-                or (content.get('caption') or {}).get('text') or '[Document]')
+        document = content.get('document') or {}
+        is_image = is_image_document(document)
+        text = ((content.get('caption') or {}).get('text') if is_image else None)
+        text = text or document.get('file_name') or '[Document]'
 
     elif content_type == 'messageSticker':
         text = '[Sticker]'
@@ -96,6 +140,7 @@ def parse_message_preview(msg: dict | None) -> dict | None:
 
     return {
         'id': msg.get('id'),
+        'is_image': is_image,
         'date': msg.get('date'),
         'content_type': content_type,
         'text': text,
