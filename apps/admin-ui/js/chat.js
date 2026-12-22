@@ -1,580 +1,418 @@
-let currentChatId = null;
-let currentUserId = null;
-let currentChatTitle = "";
-let ws = null;
-let chatsCache = [];
-let messageStore = {};
+"use strict";
 
-let loadingMessages = false;
-let loadingOlder = false;
-let loadingChats = false;
-let sendingMessage = false;
-let hasMore = true;
-let oldestMessageId = null;
-let chatLimit = 50;
-const CHAT_LIMIT_STEP = 50;
-const CHAT_LIMIT_MAX = 2000;
-const MESSAGE_PAGE_SIZE = 50;
-const AUTO_FILL_OLDER_MAX_PAGES = 5;
+const $ = id => document.getElementById(id);
+const user = localStorage.getItem("user_id");
+const uid = encodeURIComponent(user);
+const api = window.TGMEMBER_CONFIG.TDLIB_BASE;
+const box = $("messageBox");
+const input = $("messageInput");
+const messages = $("messages");
+const chats = new Map();
+const rows = new Map();
+const drafts = new Map();
+const sending = new Set();
+const errors = new Map();
+const clock = new Intl.DateTimeFormat("zh-TW", {hour:"2-digit",minute:"2-digit",hour12:false});
+const date = new Intl.DateTimeFormat("zh-TW", {month:"numeric",day:"numeric"});
+const mediaLabels = {messageSticker:"貼圖", messageVideo:"影片", messagePhoto:"照片",
+  messageDocument:"文件", messageVoiceNote:"語音訊息", messageAudio:"音訊", messageAnimation:"動畫"};
+let room = null;
+let limit = 50;
+let onlyUnread = false;
+let listing = false;
+let socket, retryTimer, heartbeat;
+let retries = 0;
+let active = false;
+let revision = 0;
 
-const API_BASE = window.TGMEMBER_CONFIG.TDLIB_BASE;
-const WS_BASE = window.TGMEMBER_CONFIG.TDLIB_WS_BASE;
-
-console.log("chat.js FINAL version loaded");
-
-function escapeHtml(text) {
-  return String(text ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+function element(tag, cls, text) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
 }
 
-function formatTime(unixTs) {
-  return new Date(unixTs * 1000).toLocaleString();
+function stamp(seconds, brief = false) {
+  if (!seconds) return "";
+  const d = new Date(seconds * 1000);
+  if (!Number.isFinite(d.getTime())) return "";
+  if (d.toDateString() === new Date().toDateString()) return clock.format(d);
+  const day = d.getFullYear() === new Date().getFullYear() ? date.format(d) : d.toLocaleDateString("zh-TW");
+  return brief ? day : day + " " + clock.format(d);
 }
 
-function updateChatCountText() {
-  const text = document.getElementById("chatCountText");
-  if (!text) return;
-
-  text.textContent = `已載入 ${chatsCache.length} 個聊天室 / 上限 ${chatLimit}`;
+function preview(msg) {
+  if (!msg) return "尚無訊息";
+  return (msg.is_outgoing ? "我： " : "") +
+    (mediaLabels[msg.content_type] || msg.text || "其他訊息");
 }
 
-function setLoadMoreChatsLoading(isLoading) {
-  const btn = document.getElementById("loadMoreChatsBtn");
-  if (!btn) return;
-
-  btn.disabled = isLoading || chatLimit >= CHAT_LIMIT_MAX;
-  btn.textContent = isLoading
-    ? "載入中..."
-    : chatLimit >= CHAT_LIMIT_MAX
-      ? "已載入最大數量"
-      : "載入更多聊天室";
+function chatRow(chat) {
+  const row = element("button", "chat");
+  row.title = chat.title;
+  row.setAttribute("aria-current", String(room?.id === chat.id));
+  const info = element("span", "summary");
+  const top = element("span", "row");
+  const bottom = element("span", "row");
+  top.append(element("strong", "", chat.title), element("time", "", stamp(chat.last_message?.date, true)));
+  bottom.append(element("span", "preview", preview(chat.last_message)));
+  if (chat.unread_count > 0) bottom.append(element("span", "badge", chat.unread_count));
+  info.append(top, bottom);
+  row.append(element("span", "avatar", Array.from(chat.title)[0]), info);
+  row.onclick = () => openChat(chat.id);
+  return row;
 }
 
-function setSendLoading(isLoading) {
-  const btn = document.getElementById("sendBtn");
-  const input = document.getElementById("messageInput");
+function matches(chat) {
+  const q = $("search").value.trim().toLowerCase();
+  return (!onlyUnread || chat.unread_count > 0) &&
+    (chat.title.toLowerCase().includes(q) || chat.id.includes(q));
+}
 
-  if (btn) {
-    btn.disabled = isLoading;
-    btn.textContent = isLoading ? "發送中..." : "送出";
+function countRows() {
+  $("count").textContent = rows.size + " / " + chats.size;
+  $("listStatus").textContent = rows.size ? "" : "沒有符合條件的對話";
+}
+
+function renderList() {
+  const fragment = document.createDocumentFragment();
+  rows.clear();
+  for (const chat of chats.values()) {
+    if (!matches(chat)) continue;
+    const row = chatRow(chat);
+    rows.set(chat.id, row);
+    fragment.append(row);
   }
-
-  if (input) {
-    input.disabled = isLoading;
-  }
+  $("chatList").replaceChildren(fragment);
+  countRows();
 }
 
-function extractTextFromTdMessage(rawMessage, fallbackText = "") {
-  const content = rawMessage?.content || {};
-  const textObj = content.text || {};
-
-  return (
-    textObj.text ||
-    rawMessage?.text ||
-    fallbackText ||
-    `[${content["@type"] || "message"}]`
-  );
-}
-
-function normalizeSentMessage(rawMessage, fallbackText) {
-  const contentType = rawMessage?.content?.["@type"] || "messageText";
-
-  return {
-    id: String(rawMessage?.id || `tmp-${Date.now()}`),
-    chat_id: String(rawMessage?.chat_id || currentChatId),
-    date: rawMessage?.date || Math.floor(Date.now() / 1000),
-    sender_id: rawMessage?.sender_id || "me",
-    is_outgoing: true,
-    content_type: contentType,
-    text: extractTextFromTdMessage(rawMessage, fallbackText),
-  };
-}
-
-function createMessageElement(msg) {
-  console.log("render msg json:", JSON.stringify(msg, null, 2));
-  const isSelf = msg.is_outgoing === true;
-  const cls = isSelf ? "self" : "other";
-
-  const div = document.createElement("div");
-  div.className = `bubble ${cls}`;
-  div.dataset.messageId = msg.id;
-
-  let contentHtml = "";
-
-  if (msg.media?.type === "photo") {
-    contentHtml += `
-    <img 
-      class="chat-photo"
-      src="${API_BASE}/files/${currentUserId}/${msg.media.file_id}"
-      loading="lazy"
-    />
-  `;
-
-    if (msg.text) {
-      contentHtml += `<div>${escapeHtml(msg.text)}</div>`;
-    }
-  } else if (msg.media?.type === "video") {
-    contentHtml += `
-    <video 
-      class="chat-video"
-      src="${API_BASE}/files/${currentUserId}/${msg.media.file_id}"
-      controls
-      preload="metadata"
-    ></video>
-  `;
-
-    if (msg.text) {
-      contentHtml += `<div>${escapeHtml(msg.text)}</div>`;
-    }
-  } else {
-    contentHtml += `<div>${escapeHtml(msg.text || `[${msg.content_type}]`)}</div>`;
-  }
-
-  div.innerHTML = `
-    ${contentHtml}
-    <div class="meta">
-      ${isSelf ? "我" : msg.sender_id} 繚 ${formatTime(msg.date)}
-    </div>
-  `;
-
-  return div;
-}
-
-function renderInitial(messages) {
-  const box = document.getElementById("messageBox");
-  box.innerHTML = "";
-
-  for (const msg of messages) {
-    box.appendChild(createMessageElement(msg));
-  }
-
-  box.scrollTop = box.scrollHeight;
-}
-
-function appendMessage(msg) {
-  const key = String(msg.chat_id);
-
-  if (!messageStore[key]) messageStore[key] = [];
-
-  const beforeLength = messageStore[key].length;
-  const merged = mergeMessages(key, [msg]);
-
-  if (merged.length === beforeLength) return;
-  if (String(currentChatId) !== key) return;
-
-  const box = document.getElementById("messageBox");
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
-
-  renderInitial(merged);
-
-  if (nearBottom) {
-    box.scrollTop = box.scrollHeight;
-  }
-}
-
-function prependMessages(chatId, older) {
-  const key = String(chatId);
-  const box = document.getElementById("messageBox");
-  const oldHeight = box.scrollHeight;
-  const frag = document.createDocumentFragment();
-
-  for (const msg of older) {
-    frag.appendChild(createMessageElement(msg));
-  }
-
-  box.insertBefore(frag, box.firstChild);
-
-  messageStore[key] = normalizeMessages([
-    ...older,
-    ...(messageStore[key] || []),
-  ]);
-
-  const newHeight = box.scrollHeight;
-  box.scrollTop = newHeight - oldHeight;
-}
-
-async function autoFillOlderMessages() {
-  const box = document.getElementById("messageBox");
-  if (!box) return;
-
-  let pagesLoaded = 0;
-
-  while (
-    hasMore &&
-    pagesLoaded < AUTO_FILL_OLDER_MAX_PAGES &&
-    box.scrollHeight <= box.clientHeight + 20
-  ) {
-    const loaded = await loadOlder(true);
-    if (!loaded) break;
-
-    pagesLoaded++;
-    box.scrollTop = box.scrollHeight;
-    await sleep(100);
-  }
-}
-
-async function loadMessages(userId, chatId, chatTitle = "") {
-  const key = String(chatId);
-
-  if (loadingMessages) return;
-
-  loadingMessages = true;
-  hasMore = true;
-
-  currentChatId = chatId;
-  currentChatTitle = chatTitle || `聊天室 ${chatId}`;
-
-  document.getElementById("chatTitle").textContent = currentChatTitle;
-
-  const box = document.getElementById("messageBox");
-  box.innerHTML = `<div class="empty">載入中...</div>`;
-
-  renderChats(chatsCache);
-
-  if (ws) {
-    ws.close();
-    ws = null;
-  }
-
+async function listChats(nextLimit) {
+  if (listing) return;
+  listing = $("more").disabled = $("refresh").disabled = true;
+  const started = revision;
+  $("listStatus").textContent = "正在更新…";
   try {
-    const rawMessages = await fetchMessagesWithRetry(
-      userId,
-      chatId,
-      MESSAGE_PAGE_SIZE,
-    );
-
-    messageStore[key] = [];
-    const messages = mergeMessages(chatId, rawMessages);
-
-    hasMore = rawMessages.length === MESSAGE_PAGE_SIZE;
-
-    renderInitial(messages);
-    await autoFillOlderMessages();
-
-    connectWs(userId, chatId);
-  } catch (err) {
-    console.error("loadMessages error:", err);
-    box.innerHTML = `<div class="empty">訊息載入失敗</div>`;
+    const res = await tdlibApi.getChats(user, nextLimit);
+    if (!Array.isArray(res.data) || res.ok === false) throw Error();
+    const fresh = res.data.map(raw => {
+      const id = String(raw.id);
+      const old = chats.get(id);
+      return old?.revision > started ? old : {...raw, id, title:raw.title || "聊天室 " + id};
+    });
+    chats.clear();
+    for (const chat of fresh) chats.set(chat.id, chat);
+    limit = nextLimit;
+    renderList();
+  } catch {
+    $("listStatus").textContent = "無法載入對話，請重新整理。";
   } finally {
-    loadingMessages = false;
+    listing = $("refresh").disabled = false;
+    $("more").disabled = limit >= 2000;
+    $("more").textContent = limit >= 2000 ? "已達載入上限" : "載入更多對話";
   }
 }
 
-async function loadOlder(force = false) {
-  if (loadingOlder || (!force && loadingMessages) || !hasMore) return false;
+function updatePreview(msg) {
+  const id = String(msg.chat_id);
+  const chat = chats.get(id);
+  if (!chat || chat.last_message?.date > msg.date || String(chat.last_message?.id) === String(msg.id)) return;
+  chat.last_message = msg;
+  chat.revision = ++revision;
+  if (!msg.is_outgoing) chat.unread_count = Number(chat.unread_count || 0) + 1;
+  if (!matches(chat)) return;
+  const next = chatRow(chat);
+  rows.get(id)?.remove();
+  rows.set(id, next);
+  $("chatList").prepend(next);
+  countRows();
+}
 
-  const key = String(currentChatId);
-  const current = messageStore[key] || [];
+function bubble(msg) {
+  const node = element("article", "bubble" + (msg.is_outgoing ? " self" : ""));
+  const media = msg.media;
+  if (media?.file_id && ["photo","video"].includes(media.type)) {
+    const photo = media.type === "photo";
+    const file = document.createElement(photo ? "img" : "video");
+    if (photo) {
+      file.alt = "聊天室照片";
+      file.loading = "lazy";
+    } else {
+      file.controls = true;
+      file.preload = "metadata";
+    }
+    file.style.aspectRatio = media.width && media.height ? media.width + "/" + media.height : "4/3";
+    file.src = api + "/files/" + uid + "/" + encodeURIComponent(media.file_id);
+    node.append(file);
+  }
+  if (msg.text || !node.childNodes.length) node.append(element("div","",msg.text || preview(msg)));
+  node.append(element("small","meta",(msg.is_outgoing ? "我" : msg.sender_id || "對方") + " · " + stamp(msg.date)));
+  return node;
+}
 
-  if (current.length === 0) return false;
+function compare(a,b) {
+  const delta = Number(a.date) - Number(b.date);
+  if (delta) return delta;
+  const x = String(a.id), y = String(b.id);
+  return x.length - y.length || x.localeCompare(y);
+}
 
-  loadingOlder = true;
+// Keep existing media nodes and insert only unseen messages in chronological order.
+function insert(ctx, incoming, mode) {
+  if (room !== ctx) return 0;
+  const bottom = box.scrollHeight - box.clientHeight - box.scrollTop < 90;
+  const anchor = mode === "older" ? messages.firstElementChild : null;
+  const before = anchor?.getBoundingClientRect().top;
+  let added = 0;
+  for (const msg of incoming.slice().sort(compare)) {
+    const key = String(msg.id);
+    if (msg.id == null || String(msg.chat_id) !== ctx.id || ctx.ids.has(key)) continue;
+    ctx.ids.add(key);
+    let i = ctx.items.length;
+    while (i && compare(ctx.items[i-1].msg, msg) > 0) i--;
+    const node = bubble(msg);
+    messages.insertBefore(node, ctx.items[i]?.node || null);
+    ctx.items.splice(i, 0, {msg,node});
+    added++;
+  }
+  if (ctx.items.length) $("empty").hidden = true;
+  if (!box.clientHeight && mode === "initial") ctx.savedTop = Number.MAX_SAFE_INTEGER;
+  if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - before;
+  else if (mode === "initial" || (added && (bottom || mode === "sent"))) jump();
+  else if (added) $("latest").hidden = false;
+  return added;
+}
 
-  const box = document.getElementById("messageBox");
-  const oldHeight = box.scrollHeight;
-  const oldest = current[0];
+function jump() {
+  box.scrollTop = box.scrollHeight;
+  $("latest").hidden = true;
+}
 
+async function historyPage(ctx, from) {
+  const query = new URLSearchParams({limit:"50"});
+  if (from != null) query.set("from_message_id", from);
+  const data = await httpJson(api + "/messages/" + uid + "/" + encodeURIComponent(ctx.id) + "?" + query,
+    {signal:ctx.controller.signal});
+  if (data.ok === false || !Array.isArray(data.data)) throw Error();
+  return data.data;
+}
+
+async function older() {
+  const ctx = room;
+  if (!box.clientHeight || !ctx?.ready || ctx.busy || !ctx.more || !ctx.items.length) return false;
+  ctx.busy = $("older").disabled = true;
   try {
-    console.log("loadOlder triggered, from:", oldest.id);
-
-    const res = await fetch(
-      `${API_BASE}/messages/${currentUserId}/${currentChatId}?limit=${MESSAGE_PAGE_SIZE}&from_message_id=${oldest.id}`,
-    );
-
-    const data = await res.json();
-    const rawOlder = data.data || [];
-
-    if (rawOlder.length === 0) {
-      hasMore = false;
-      return false;
-    }
-
-    const beforeLength = current.length;
-    const merged = mergeMessages(currentChatId, rawOlder);
-
-    if (merged.length === beforeLength) {
-      hasMore = false;
-      return false;
-    }
-
-    renderInitial(merged);
-
-    const newHeight = box.scrollHeight;
-    box.scrollTop = newHeight - oldHeight;
-
-    hasMore = rawOlder.length === MESSAGE_PAGE_SIZE;
-    return true;
-  } catch (err) {
-    console.error("loadOlder error:", err);
+    const data = await historyPage(ctx, ctx.items[0].msg.id);
+    if (room !== ctx) return false;
+    const added = insert(ctx, data, "older");
+    if (!added) {
+      ctx.more = false;
+      $("older").textContent = "已到最早訊息";
+    } else $("older").textContent = "載入較早訊息";
+    return !!added;
+  } catch {
+    if (room === ctx) $("older").textContent = "載入失敗，點此重試";
     return false;
   } finally {
-    loadingOlder = false;
+    ctx.busy = false;
+    if (room === ctx) $("older").disabled = !ctx.more;
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function fetchMessagesWithRetry(
-  userId,
-  chatId,
-  limit = MESSAGE_PAGE_SIZE,
-) {
-  let lastData = [];
-
-  for (let i = 0; i < 3; i++) {
-    const res = await fetch(
-      `${API_BASE}/messages/${userId}/${chatId}?limit=${limit}`,
-    );
-
-    const data = await res.json();
-    const messages = data.data || [];
-
-    console.log("initial messages count:", messages.length, "try:", i + 1);
-
-    lastData = messages;
-
-    if (messages.length > 1) {
-      return messages;
-    }
-
-    await sleep(300);
-  }
-
-  return lastData;
-}
-
-function connectWs(userId, chatId) {
-  ws = new WebSocket(`${WS_BASE}/ws/${userId}/${chatId}`);
-
-  ws.onopen = () => {
-    console.log("ws connected:", userId, chatId);
-  };
-
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-
-    if (msg.event === "new_message") {
-      appendMessage(msg.data);
-    }
-  };
-}
-
-async function sendCurrentMessage() {
-  if (sendingMessage) return;
-
-  if (!currentUserId || !currentChatId) {
-    alert("請先選擇聊天室。");
+async function openChat(id, force = false) {
+  document.body.classList.add("open");
+  if (room?.id === id && !force) {
+    composer();
+    if (room.savedTop != null) box.scrollTop = room.savedTop;
     return;
   }
-
-  const input = document.getElementById("messageInput");
-  const text = input?.value?.trim() || "";
-
-  if (!text) return;
-
-  sendingMessage = true;
-  setSendLoading(true);
-
+  room?.controller.abort();
+  rows.get(room?.id)?.setAttribute("aria-current","false");
+  rows.get(id)?.setAttribute("aria-current","true");
+  const ctx = room = {id, ids:new Set(), items:[], controller:new AbortController(), more:true};
+  $("chatTitle").textContent = chats.get(id)?.title || "聊天室 " + id;
+  messages.replaceChildren();
+  $("empty").hidden = false;
+  $("empty").textContent = "載入訊息中…";
+  $("older").hidden = $("latest").hidden = $("reload").hidden = true;
+  $("older").disabled = false;
+  $("older").textContent = "載入較早訊息";
+  input.value = drafts.get(id) || "";
+  composer();
   try {
-    const res = await fetch(`${API_BASE}/send`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        user_id: currentUserId,
-        chat_id: Number(currentChatId),
-        text,
-      }),
-    });
-
-    const data = await res.json();
-
-    if (!res.ok || data.ok === false) {
-      const detail = data.detail || data.error || data;
-      throw new Error(
-        typeof detail === "string" ? detail : JSON.stringify(detail),
-      );
+    let data = await historyPage(ctx);
+    if (data.length <= 1 && room === ctx) {
+      await new Promise(resolve => setTimeout(resolve,300));
+      if (room !== ctx) return;
+      const retry = await historyPage(ctx).catch(error => {
+        if (!data.length) throw error;
+        return [];
+      });
+      data = data.concat(retry);
     }
+    if (room !== ctx) return;
+    ctx.ready = true;
+    $("older").hidden = !data.length && !ctx.items.length;
+    $("empty").textContent = "還沒有訊息";
+    insert(ctx, data, "initial");
+    composer();
+    for (let i=0; i<5 && room===ctx && box.scrollHeight<=box.clientHeight; i++) {
+      if (!await older()) break;
+      if (room === ctx) jump();
+    }
+  } catch {
+    if (room !== ctx) return;
+    $("empty").textContent = "訊息載入失敗";
+    $("reload").hidden = false;
+  }
+}
 
-    if (input) {
+function composer() {
+  const id = room?.id;
+  input.disabled = !room?.ready || sending.has(id);
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight + 2,144) + "px";
+  $("sendBtn").disabled = input.disabled || !input.value.trim();
+  $("sendBtn").textContent = sending.has(id) ? "送出中…" : "送出";
+  $("notice").textContent = errors.get(id) || "";
+}
+
+async function send() {
+  const id = room?.id;
+  const text = input.value.trim();
+  if (!room?.ready || !text || sending.has(id)) return;
+  errors.delete(id);
+  sending.add(id);
+  composer();
+  try {
+    const res = await httpJson(api + "/send", {
+      method:"POST", body:JSON.stringify({user_id:user,chat_id:Number(id),text})
+    });
+    if (res.ok === false || !res.data || res.data.sending_state?.["@type"] === "messageSendingStateFailed") throw Error();
+    drafts.delete(id);
+    const msg = {id:res.data.id,chat_id:id,is_outgoing:true,text,date:res.data.date || Math.floor(Date.now()/1000)};
+    updatePreview(msg);
+    if (room?.id === id) {
       input.value = "";
-      input.focus();
+      insert(room,[msg],"sent");
     }
-
-    const sentMessage = normalizeSentMessage(data.data || {}, text);
-    appendMessage(sentMessage);
-  } catch (err) {
-    console.error("sendCurrentMessage error:", err);
-    alert(`發送失敗：${err.message || err}`);
+  } catch {
+    errors.set(id,"未能確認發送結果，草稿已保留。請先核對對話再重試。");
   } finally {
-    sendingMessage = false;
-    setSendLoading(false);
-  }
-}
-
-async function loadChats(userId, limit = chatLimit) {
-  if (loadingChats) return;
-
-  loadingChats = true;
-  setLoadMoreChatsLoading(true);
-
-  try {
-    const res = await fetch(`${API_BASE}/chats/${userId}?limit=${limit}`);
-    const data = await res.json();
-
-    chatsCache = data.data || [];
-    renderChats(chatsCache);
-    updateChatCountText();
-  } catch (err) {
-    console.error("loadChats error:", err);
-  } finally {
-    loadingChats = false;
-    setLoadMoreChatsLoading(false);
-  }
-}
-
-async function loadMoreChats() {
-  if (!currentUserId || loadingChats) return;
-
-  chatLimit = Math.min(chatLimit + CHAT_LIMIT_STEP, CHAT_LIMIT_MAX);
-  await loadChats(currentUserId, chatLimit);
-}
-
-function renderChats(chats) {
-  const list = document.getElementById("chatList");
-
-  if (!list) {
-    console.error("chatList element not found");
-    return;
-  }
-
-  list.innerHTML = "";
-
-  for (const chat of chats) {
-    const item = document.createElement("div");
-    const unreadCount = Number(chat.unread_count || 0);
-    const hasUnread = unreadCount > 0;
-
-    item.className = "chat-item";
-    if (String(currentChatId) === String(chat.id)) {
-      item.classList.add("active");
+    sending.delete(id);
+    if (room?.id === id) {
+      composer();
+      if (!input.disabled) input.focus();
     }
-    item.style.padding = "10px";
-    item.style.borderBottom = "1px solid #eee";
-    item.style.cursor = "pointer";
-
-    item.innerHTML = `
-      <div class="chat-row" title="${escapeHtml(chat.title || `聊天室 ${chat.id}`)}">
-        <span class="unread-dot${hasUnread ? "" : " hidden"}"></span>
-        <div class="chat-title-text">
-          ${escapeHtml(chat.title || `聊天室 ${chat.id}`)}
-        </div>
-      </div>
-    `;
-
-    item.onclick = () => {
-      loadMessages(currentUserId, chat.id, chat.title);
-    };
-
-    list.appendChild(item);
   }
 }
 
-function normalizeMessages(messages) {
-  return (messages || []).slice().sort((a, b) => {
-    if ((a.date || 0) !== (b.date || 0)) {
-      return (a.date || 0) - (b.date || 0);
-    }
-    return Number(a.id || 0) - Number(b.id || 0);
-  });
+function status(text, live = false) {
+  $("connection").textContent = text;
+  $("connection").classList.toggle("live",live);
 }
 
-function compareMessage(a, b) {
-  const dateA = Number(a.date || 0);
-  const dateB = Number(b.date || 0);
-
-  if (dateA !== dateB) return dateA - dateB;
-
-  const idA = BigInt(String(a.id || 0));
-  const idB = BigInt(String(b.id || 0));
-
-  if (idA < idB) return -1;
-  if (idA > idB) return 1;
-  return 0;
-}
-
-function mergeMessages(chatId, incoming) {
-  const key = String(chatId);
-  const map = new Map();
-
-  for (const msg of messageStore[key] || []) {
-    map.set(String(msg.id), msg);
-  }
-
-  for (const msg of incoming || []) {
-    map.set(String(msg.id), msg);
-  }
-
-  messageStore[key] = [...map.values()].sort(compareMessage);
-  return messageStore[key];
-}
-
-async function init() {
-  const userId = localStorage.getItem("user_id");
-
-  if (!userId) {
-    location.href = "login.html";
-    return;
-  }
-
-  currentUserId = userId;
-
-  const userIdText = document.getElementById("userIdText");
-  if (userIdText) {
-    userIdText.textContent = userId;
-  }
-
-  const backBtn = document.getElementById("backBtn");
-  if (backBtn) {
-    backBtn.addEventListener("click", () => {
-      window.location.href = "index.html";
-    });
-  }
-
-  const loadMoreChatsBtn = document.getElementById("loadMoreChatsBtn");
-  if (loadMoreChatsBtn) {
-    loadMoreChatsBtn.addEventListener("click", loadMoreChats);
-  }
-
-  const sendBtn = document.getElementById("sendBtn");
-  if (sendBtn) {
-    sendBtn.addEventListener("click", sendCurrentMessage);
-  }
-
-  const messageInput = document.getElementById("messageInput");
-  if (messageInput) {
-    messageInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        sendCurrentMessage();
+function connect() {
+  if (!active || socket) return;
+  clearTimeout(retryTimer);
+  status("連線中");
+  const client = socket = new WebSocket(window.TGMEMBER_CONFIG.TDLIB_WS_BASE + "/ws/" + uid);
+  client.onopen = () => {
+    if (socket !== client) return;
+    status("即時連線",true);
+    let pending = false;
+    heartbeat = setInterval(() => {
+      if (pending) return client.close();
+      if (client.readyState === WebSocket.OPEN) {
+        pending = true;
+        client.send("ping");
+        retries = 0;
       }
+    },30000);
+    client.onmessage = event => {
+      if (socket !== client) return;
+      pending = false;
+      let payload;
+      try { payload = JSON.parse(event.data); } catch { return; }
+      if (payload?.event !== "new_message" || !payload.data?.chat_id) return;
+      const msg = payload.data;
+      updatePreview(msg);
+      if (room?.id === String(msg.chat_id)) insert(room,[msg],"live");
+    };
+    const ctx = room;
+    if (retries) listChats(limit);
+    if (ctx?.ready) historyPage(ctx).then(data => insert(ctx,data,"live")).catch(() => {
+      if (room === ctx) $("reload").hidden = false;
     });
-  }
-
-  await loadChats(userId);
-
-  const box = document.getElementById("messageBox");
-
-  box.addEventListener("scroll", () => {
-    if (box.scrollTop <= 20) {
-      loadOlder();
-    }
-  });
+  };
+  client.onclose = () => {
+    if (socket !== client) return;
+    socket = null;
+    clearInterval(heartbeat);
+    status("連線中斷 · 重連中");
+    if (active) retryTimer = setTimeout(connect,Math.min(30000,1000 * 2 ** retries++));
+  };
 }
 
-init();
+$("search").oninput = renderList;
+$("unread").onclick = () => {
+  onlyUnread = !onlyUnread;
+  $("unread").setAttribute("aria-pressed",String(onlyUnread));
+  renderList();
+};
+$("refresh").onclick = () => listChats(limit);
+$("more").onclick = () => listChats(Math.min(2000,limit + 50));
+$("reload").onclick = () => openChat(room.id,true);
+$("returnList").onclick = () => {
+  if (room) room.savedTop = box.scrollTop;
+  document.body.classList.remove("open");
+};
+$("older").onclick = older;
+$("latest").onclick = jump;
+box.onscroll = () => {
+  if (box.scrollTop <= 18 && box.scrollHeight > box.clientHeight) older();
+  $("latest").hidden = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+};
+input.oninput = () => {
+  if (!room) return;
+  if (input.value) drafts.set(room.id,input.value);
+  else drafts.delete(room.id);
+  composer();
+};
+input.onkeydown = e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) send();
+  }
+};
+$("sendBtn").onclick = send;
+window.addEventListener("online",connect);
+window.addEventListener("pagehide",() => {
+  active = false;
+  clearTimeout(retryTimer);
+  clearInterval(heartbeat);
+  socket?.close();
+  socket = null;
+  room?.controller.abort();
+});
+window.addEventListener("pageshow",e => { if (e.persisted) location.reload(); });
+window.addEventListener("storage",e => { if (!e.key || e.key === "user_id") location.reload(); });
+
+async function start() {
+  if (!user) return location.replace("login.html");
+  try {
+    const auth = await tdlibApi.getAuthState(user);
+    if (!auth.ok || auth.data?.auth_state !== "authorizationStateReady") return location.replace("login.html");
+  } catch {
+    status("無法確認登入");
+    $("listStatus").textContent = "登入檢查失敗，請重新整理。";
+    $("refresh").onclick = () => location.reload();
+    return;
+  }
+  active = true;
+  $("refresh").disabled = false;
+  listChats(limit);
+  connect();
+}
+$("refresh").disabled = true;
+start();

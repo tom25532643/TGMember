@@ -1,47 +1,50 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-Hant">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TGMember - 聊天室</title>
-    <link rel="stylesheet" href="css/app.css?v=20260624-admin-style-6" />
-  </head>
-  <body class="chat-page">
-    <div class="topbar">
-      <h1>聊天室</h1>
-      <div class="topbar-actions">
-        <span class="inline-meta"><strong>使用者 ID：</strong> <span id="userIdText"></span></span>
-        <button id="backBtn" class="secondary">返回</button>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>聊天室 · TGMember</title>
+  <link rel="stylesheet" href="css/chat-room.css?v=1">
+</head>
+<body>
+  <header><a href="index.html">← 工作區</a><h1>聊天室</h1><span id="connection" role="status">連線中</span></header>
+  <div class="layout">
+    <aside>
+      <div class="tools">
+        <div class="row"><strong>對話 <small id="count"></small></strong><button id="refresh">重新整理</button></div>
+        <input type="search" id="search" placeholder="搜尋名稱或聊天室 ID" aria-label="搜尋已載入的聊天室">
+        <button id="unread" aria-pressed="false">只看未讀</button>
       </div>
-    </div>
-
-    <div class="chat-layout">
-      <aside class="sidebar">
-        <div id="chatList"></div>
-        <div class="load-more-wrap">
-          <button id="loadMoreChatsBtn" class="load-more-btn">載入更多聊天室</button>
-          <div id="chatCountText" class="chat-count-text"></div>
+      <p id="listStatus" role="status">正在載入對話…</p>
+      <div id="chatList"></div>
+      <button id="more" disabled>載入更多對話</button>
+    </aside>
+    <main>
+      <div class="row heading">
+        <button id="returnList">← 列表</button>
+        <strong id="chatTitle">訊息</strong>
+        <button id="reload" hidden>重新載入</button>
+      </div>
+      <div class="timeline">
+        <div id="messageBox" role="region" tabindex="0" aria-label="訊息記錄">
+          <button id="older" hidden>載入較早訊息</button>
+          <div id="messages"></div>
+          <div id="empty"><strong>選擇一個對話</strong>從左側開啟聊天室，即可查看訊息。</div>
         </div>
-      </aside>
-
-      <main class="main">
-        <div class="chat-header">
-          <strong id="chatTitle">請選擇聊天室</strong>
+        <button id="latest" hidden>↓ 回到最新訊息</button>
+      </div>
+      <div class="composer">
+        <p id="notice" role="status"></p>
+        <div class="row">
+          <textarea rows="1" id="messageInput" aria-label="訊息內容" placeholder="輸入訊息…" disabled></textarea>
+          <button id="sendBtn" disabled>送出</button>
         </div>
-
-        <div id="messageBox" class="messages">
-          <div class="empty">請選擇聊天室</div>
-        </div>
-
-        <div class="composer">
-          <input id="messageInput" placeholder="輸入訊息..." />
-          <button id="sendBtn" class="primary">送出</button>
-        </div>
-      </main>
-    </div>
-
-    <script src="js/config.js?v=20260624-admin-style-6"></script>
-    <script src="js/api.js?v=20260624-admin-style-6"></script>
-    <script src="js/chat.js?v=20260624-admin-style-6"></script>
-  </body>
+        <small>Enter 送出 · Shift + Enter 換行</small>
+      </div>
+    </main>
+  </div>
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/chat.js?v=rooms1"></script>
+</body>
 </html>
