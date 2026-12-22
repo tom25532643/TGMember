@@ -83,3 +83,10 @@ textarea{resize:none;max-height:144px;line-height:24px}
  body.open main{display:flex}#returnList{display:block}
  .heading,.composer,#messageBox{padding:10px}.bubble{max-width:90%}
 }
+
+.document-card{display:flex;align-items:center;gap:10px;max-width:360px;padding:3px 0 6px}
+.file-type{display:grid;place-items:center;flex:none;width:44px;height:46px;border-radius:10px;background:#e4eeff;color:#174e9b;font-size:12px;font-weight:700}
+.self .file-type{background:#bcebd8;color:#185c48}
+.document-info{min-width:0;overflow-wrap:anywhere}
+.document-name{font-weight:600;unicode-bidi:isolate}
+.document-detail{display:block;color:#496074;margin-top:2px}

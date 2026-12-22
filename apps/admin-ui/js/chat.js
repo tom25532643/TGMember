@@ -43,6 +43,10 @@ function stamp(seconds, brief = false) {
 
 function preview(msg) {
   if (!msg) return "尚無訊息";
+  if (msg.content_type === "messageDocument") {
+    const name = msg.media?.file_name || (msg.text !== "[Document]" && msg.text);
+    return (msg.is_outgoing ? "我： " : "") + (name ? "附件 · " + name : "文件附件");
+  }
   return (msg.is_outgoing ? "我： " : "") +
     (mediaLabels[msg.content_type] || msg.text || "其他訊息");
 }
@@ -128,6 +132,30 @@ function updatePreview(msg) {
   countRows();
 }
 
+function documentCard(media) {
+  const card = element("div", "document-card");
+  const name = media?.file_name?.trim() || "";
+  const extension = name.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+  const info = element("div", "document-info");
+  info.append(element("div", "document-name", name || "文件附件"));
+  const details = [];
+  if (media?.mime_type) details.push(media.mime_type);
+  if (Number.isFinite(media?.size) && media.size > 0) {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let value = media.size;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    details.push(value.toLocaleString("zh-TW", { maximumFractionDigits: 1 }) + " " + units[unit]);
+  }
+  if (!name && !details.length) details.push("未提供檔案資訊");
+  if (details.length) info.append(element("small", "document-detail", details.join(" · ")));
+  card.append(element("span", "file-type", extension?.toUpperCase() || "檔案"), info);
+  return card;
+}
+
 function bubble(msg) {
   const node = element("article", "bubble" + (msg.is_outgoing ? " self" : ""));
   const media = msg.media;
@@ -148,8 +176,10 @@ function bubble(msg) {
     file.src = api + "/files/" + uid + "/" + encodeURIComponent(media.file_id);
     node.append(file);
   }
+  const isDocument = msg.content_type === "messageDocument" || media?.type === "document";
+  if (isDocument) node.append(documentCard(media));
   const line = element("div", "bubble-line");
-  if (msg.text || !media?.file_id || !["photo", "video"].includes(media.type)) {
+  if (msg.text || (!isDocument && (!media?.file_id || !["photo", "video"].includes(media.type)))) {
     line.append(element("span", "message-text", msg.text || mediaLabels[msg.content_type] || "其他訊息"));
   }
   const label = stamp(msg.date);

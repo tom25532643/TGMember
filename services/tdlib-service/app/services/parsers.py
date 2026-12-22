@@ -17,6 +17,17 @@ def parse_message(message: dict) -> dict:
         text_obj = content.get("text") or {}
         result["text"] = text_obj.get("text", "")
 
+    elif content_type == "messageDocument":
+        document = content.get("document") or {}
+        file = document.get("document") or {}
+        result["text"] = (content.get("caption") or {}).get("text") or ""
+        result["media"] = {
+            "type": "document",
+            "file_name": document.get("file_name") or "",
+            "mime_type": document.get("mime_type") or "",
+            "size": file.get("size") or None,
+        }
+
     elif content_type == "messagePhoto":
         photo = content.get("photo") or {}
         sizes = photo.get("sizes") or []
@@ -71,7 +82,8 @@ def parse_message_preview(msg: dict | None) -> dict | None:
         text = '[Photo]'
 
     elif content_type == 'messageDocument':
-        text = '[Document]'
+        text = ((content.get('document') or {}).get('file_name')
+                or (content.get('caption') or {}).get('text') or '[Document]')
 
     elif content_type == 'messageSticker':
         text = '[Sticker]'
