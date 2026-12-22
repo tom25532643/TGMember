@@ -43,6 +43,10 @@ function stamp(seconds, brief = false) {
 
 function preview(msg) {
   if (!msg) return "尚無訊息";
+  if (msg.content_type === "messageSticker") {
+    const emoji = msg.media?.emoji || (msg.text !== "[Sticker]" && msg.text);
+    return (msg.is_outgoing ? "我： " : "") + (emoji ? emoji + " " : "") + "貼圖";
+  }
   if (msg.is_image || msg.media?.is_image || msg.content_type === "messagePhoto") {
     const label = msg.text || msg.media?.file_name;
     return (msg.is_outgoing ? "我： " : "") + "圖片" +
@@ -250,10 +254,15 @@ function bubble(msg) {
     file.src = api + "/files/" + uid + "/" + encodeURIComponent(media.file_id);
     node.append(file);
   }
+  const sticker = media?.type === "sticker";
+  if (sticker) {
+    node.classList.add("sticker-bubble");
+    node.append(window.chatStickers.create(media, api + "/files/" + uid + "/"));
+  }
   const isDocument = msg.content_type === "messageDocument" || media?.type === "document";
   if (isDocument) node.append(media?.is_image ? imageDocument(media) : documentCard(media));
   const line = element("div", "bubble-line");
-  if (msg.text || (!isDocument && (!media?.file_id || !["photo", "video"].includes(media.type)))) {
+  if (!sticker && (msg.text || (!isDocument && (!media?.file_id || !["photo", "video"].includes(media.type))))) {
     line.append(messageText(msg.text || mediaLabels[msg.content_type] || "其他訊息", msg.links));
   }
   const label = stamp(msg.date);
@@ -353,6 +362,7 @@ async function openChat(id, force = false) {
   rows.get(id)?.setAttribute("aria-current","true");
   const ctx = room = {id, ids:new Set(), items:[], controller:new AbortController(), more:true};
   $("chatTitle").textContent = chats.get(id)?.title || "聊天室 " + id;
+  window.chatStickers?.clear();
   messages.replaceChildren();
   $("empty").hidden = false;
   $("empty").textContent = "載入訊息中…";
@@ -511,6 +521,7 @@ $("sendBtn").onclick = send;
 window.addEventListener("online",connect);
 window.addEventListener("pagehide",() => {
   active = false;
+  window.chatStickers?.clear(true);
   clearTimeout(retryTimer);
   clearInterval(heartbeat);
   socket?.close();

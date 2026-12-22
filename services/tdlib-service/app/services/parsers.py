@@ -26,6 +26,25 @@ def parse_message(message: dict) -> dict:
         text_obj = content.get("text") or {}
         result["text"] = text_obj.get("text", "")
 
+    elif content_type == "messageSticker":
+        sticker = content.get("sticker") or {}
+        file = sticker.get("sticker") or {}
+        thumb = sticker.get("thumbnail") or {}
+        sticker_format = (sticker.get("format") or {}).get("@type")
+        result["media"] = {
+            "type": "sticker",
+            "format": {
+                "stickerFormatWebp": "webp",
+                "stickerFormatWebm": "webm",
+                "stickerFormatTgs": "tgs",
+            }.get(sticker_format, "unknown"),
+            "file_id": file.get("id"),
+            "thumbnail_id": (thumb.get("file") or {}).get("id"),
+            "width": sticker.get("width"),
+            "height": sticker.get("height"),
+            "emoji": sticker.get("emoji") or "",
+        }
+
     elif content_type == "messageDocument":
         document = content.get("document") or {}
         file = document.get("document") or {}
@@ -130,7 +149,7 @@ def parse_message_preview(msg: dict | None) -> dict | None:
         text = text or document.get('file_name') or '[Document]'
 
     elif content_type == 'messageSticker':
-        text = '[Sticker]'
+        text = (content.get('sticker') or {}).get('emoji') or '[Sticker]'
 
     elif content_type == 'messageVoiceNote':
         text = '[Voice]'

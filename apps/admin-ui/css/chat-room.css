@@ -97,3 +97,30 @@ textarea{resize:none;max-height:144px;line-height:24px}
 .bubble>.chat-link{display:block;border-top:1px solid #abc8d5;padding:8px 0;margin-top:6px;text-align:center}
 .image-document{margin-bottom:6px}
 .show-image{background:#ffffffb0}
+
+.bubble.sticker-bubble{
+  padding:0;
+  border:0;
+  background:transparent;
+  box-shadow:none;
+}
+.sticker-view{
+  display:grid;
+  place-items:center;
+  width:clamp(108px,26vw,168px);
+  max-width:100%;
+  font-size:42px;
+  overflow:hidden;
+}
+.sticker-view :is(img,video,canvas){
+  background:transparent;
+  object-fit:contain;
+  width:100%;
+  height:100%;
+  max-height:100%;
+  border-radius:0;
+}
+.sticker-bubble .bubble-line{justify-content:flex-end;margin-top:3px}
+.sticker-bubble .meta{background:#e1e9f3;color:#425670;padding:1px 7px;border-radius:12px}
+.sticker-view{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.sticker-canvas{width:100%;height:100%}
